@@ -1,0 +1,54 @@
+name: Native mirror compatibility
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "27 4 * * 1"
+  push:
+    branches: [main]
+    paths:
+      [
+        "apps/server/src/project/NativeMirror.ts",
+        "scripts/native-mirror.test.mjs",
+        ".github/workflows/native-mirror.yml",
+      ]
+permissions:
+  contents: read
+concurrency:
+  group: native-mirror-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    if: github.repository != 'pingdotgg/t3code'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Test replay on current upstream
+        shell: bash
+        run: |
+          git config user.name "Fork compatibility"
+          git config user.email "fork-check@users.noreply.github.com"
+          git fetch https://github.com/pingdotgg/t3code.git main
+          git branch upstream-check FETCH_HEAD
+          git rev-list --left-right --count HEAD...upstream-check >> "$GITHUB_STEP_SUMMARY"
+          git rebase upstream-check
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: package.json
+      - run: node --test scripts/native-mirror.test.mjs
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: "false"
+      - run: vp run check:changed upstream-check --concurrency 1
+      - run: vp run dist:desktop:win:x64
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-unsigned
+          path: release/*.exe
+          if-no-files-found: error
+          retention-days: 7
