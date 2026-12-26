@@ -20,7 +20,9 @@ export const AgentSessionImportSource = Schema.Struct({
 });
 export type AgentSessionImportSource = typeof AgentSessionImportSource.Type;
 
-export const AgentSessionScanInput = Schema.Struct({});
+export const AgentSessionScanInput = Schema.Struct({
+  nativeOverview: Schema.optional(Schema.Boolean),
+});
 export type AgentSessionScanInput = typeof AgentSessionScanInput.Type;
 
 export const AgentSessionProjectGit = Schema.Struct({
@@ -41,7 +43,45 @@ export const AgentSessionProjectCandidate = Schema.Struct({
 });
 export type AgentSessionProjectCandidate = typeof AgentSessionProjectCandidate.Type;
 
+export const NativeOverview = Schema.Struct({
+  updated: Schema.String,
+  warnings: Schema.Array(Schema.String),
+  jobs: Schema.Array(
+    Schema.Struct({
+      provider: Schema.String,
+      id: Schema.String,
+      name: Schema.String,
+      schedule: Schema.String,
+      enabled: Schema.Boolean,
+      lastRun: Schema.String,
+      target: Schema.String,
+      file: Schema.String,
+    }),
+  ),
+  runs: Schema.Array(
+    Schema.Struct({
+      job: Schema.String,
+      thread: Schema.String,
+      at: Schema.String,
+      continued: Schema.Boolean,
+      archived: Schema.Boolean,
+      status: Schema.String,
+    }),
+  ),
+  hooks: Schema.Array(
+    Schema.Struct({
+      provider: Schema.String,
+      event: Schema.String,
+      matcher: Schema.String,
+      kind: Schema.String,
+      file: Schema.String,
+    }),
+  ),
+});
+export type NativeOverview = typeof NativeOverview.Type;
+
 export const AgentSessionScanResult = Schema.Struct({
+  native: Schema.optional(NativeOverview),
   candidates: Schema.Array(AgentSessionProjectCandidate),
   scannedAt: IsoDateTime,
   truncated: Schema.optional(Schema.Boolean),

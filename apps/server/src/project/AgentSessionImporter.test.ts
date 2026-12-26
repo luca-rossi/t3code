@@ -401,6 +401,8 @@ const makeImporter = Effect.fn(function* (
   const importer = Context.get(context, AgentSessionImporter.AgentSessionImporter);
   return {
     run: importer.importRecentAgentThreads({ projectId }),
+    mirror: (outcome: ReturnType<typeof candidate>, archived = false) =>
+      importer.importRecentAgentThreads({ projectId }, { outcome, archived }),
     importNativeHistory: importer.importNativeHistory,
     published,
   };
@@ -410,6 +412,34 @@ const runtimeOf = Effect.fn(function* (threadId: ThreadId) {
   const runtimes = yield* ProviderSessionRuntime.ProviderSessionRuntimeRepository;
   return (yield* runtimes.list()).find((runtime) => runtime.threadId === threadId);
 });
+
+it.effect("mirrors archive state on creation and refuses to replace divergent history", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const importer = yield* makeImporter([]);
+    const active = candidate(CODEX_MODEL_SELECTION, "native-active");
+    const archived = candidate(CODEX_MODEL_SELECTION, "native-archived");
+    yield* importer.mirror(active);
+    yield* importer.mirror(archived, true);
+    const first = yield* projections.getThreadRecords(importId(active), ["messages"]);
+    expect(first.thread.archivedAt).toBeNull();
+    expect(first.thread.settledAt).toBeNull();
+    expect(
+      (yield* projections.getThreadRecords(importId(archived), [])).thread.archivedAt,
+    ).not.toBeNull();
+    const changed = {
+      ...active,
+      thread: {
+        ...active.thread,
+        messages: active.thread.messages.map((m) => ({ ...m, text: "unrelated" })),
+      },
+    };
+    expect((yield* importer.mirror(changed)).skippedCount).toBe(1);
+    expect((yield* projections.getThreadRecords(importId(active), ["messages"])).messages).toEqual(
+      first.messages,
+    );
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
 
 it.effect(
   "ignores owned sessions, including archived and deleted threads, but imports other instances and unowned sessions",

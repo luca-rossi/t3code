@@ -6,14 +6,22 @@ import {
   type AgentSessionImportInput,
   type AgentSessionImportResult,
 } from "@t3tools/contracts/agentSessions";
-import { EventId, ProjectId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  EventId,
+  ProjectId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import { randomUUID } from "node:crypto";
+import { NativeMirror, rootFor } from "./NativeMirror.ts";
 import { DEFAULT_MODEL, DEFAULT_MODEL_BY_PROVIDER } from "@t3tools/contracts/model";
 import type {
   OrchestrationV2AppThread,
   OrchestrationV2DomainEvent,
   OrchestrationV2ProviderThread,
 } from "@t3tools/contracts/orchestrationV2";
-import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   DEFAULT_PROVIDER_INTERACTION_MODE,
   DEFAULT_RUNTIME_MODE,
@@ -167,6 +175,7 @@ const make = Effect.gen(function* () {
   const ceiling = settingsService.managedPolicy?.limits?.maxRuntimeMode;
   const importRecentAgentThreads = Effect.fn("importRecentAgentThreadsV2")(function* (
     input: AgentSessionImportInput,
+    native?: { outcome: AgentSessionScanner.AgentSessionRecentThread; archived: boolean },
   ) {
     const project = yield* projects.getById(input.projectId).pipe(
       Effect.mapError((cause) => new AgentSessionScanError({ operation: "read-projects", cause })),
@@ -200,13 +209,15 @@ const make = Effect.gen(function* () {
               return isRuntimeModeAbove(mode, ceiling) ? ceiling : mode;
             }),
           );
-    const runtimeRows = yield* runtimes
-      .list()
-      .pipe(
-        Effect.mapError(
-          (cause) => new AgentSessionScanError({ operation: "read-projects", cause }),
-        ),
-      );
+    const runtimeRows = native
+      ? []
+      : yield* runtimes
+          .list()
+          .pipe(
+            Effect.mapError(
+              (cause) => new AgentSessionScanError({ operation: "read-projects", cause }),
+            ),
+          );
     // The thread's project owns its transcripts: a linked worktree import records the worktree as cwd.
     // A deleted thread's transcripts are not imported any more, so the scan reads them again.
     const importedRows = runtimeRows.flatMap((runtime) => {
@@ -234,7 +245,9 @@ const make = Effect.gen(function* () {
         }
       }
     }
-    const outcomes = scanner.recentThreads(project.workspaceRoot, completedSources);
+    const outcomes = native
+      ? Stream.make(native.outcome)
+      : scanner.recentThreads(project.workspaceRoot, completedSources);
     const importedThreadIds = new Set<ThreadId>();
     let importedCount = 0;
     let skippedCount = 0;
@@ -295,6 +308,9 @@ const make = Effect.gen(function* () {
             runtimePayload: { cwd: outcome.worktree?.path ?? project.workspaceRoot },
           });
           const existing = yield* Effect.option(orchestrator.getThreadRecords(threadId, []));
+          if (native && Option.isSome(existing) && existing.value.thread.deletedAt !== null) {
+            return "existing" as const;
+          }
           if (Option.isSome(existing)) {
             // A deleted thread is created again below, in the project that imports it now.
             if (
@@ -324,6 +340,18 @@ const make = Effect.gen(function* () {
                   runs,
                 } = yield* orchestrator.getThreadRecords(threadId, ["messages", "runs"]);
                 if (lockedThread.deletedAt !== null || lockedThread.historyOrigin !== "v1_import") {
+                  return "thread-diverged" as const;
+                }
+                // Never replace locally edited history or move a capped import window.
+                if (
+                  native &&
+                  (runs.length ||
+                    stored.some(
+                      (message, index) =>
+                        message.role !== thread.messages[index]?.role ||
+                        message.text !== thread.messages[index]?.text,
+                    ))
+                ) {
                   return "thread-diverged" as const;
                 }
                 const changed = thread.messages.flatMap((message, index) =>
@@ -416,9 +444,9 @@ const make = Effect.gen(function* () {
             forkedFrom: null,
             createdAt,
             updatedAt,
-            archivedAt: null,
-            settledOverride: "settled",
-            settledAt: updatedAt,
+            archivedAt: native?.archived ? updatedAt : null,
+            settledOverride: native ? "active" : "settled",
+            settledAt: native ? null : updatedAt,
             unsettledAt: null,
             snoozedUntil: null,
             snoozedAt: null,
@@ -652,7 +680,121 @@ const make = Effect.gen(function* () {
     return yield* commit(messages);
   });
 
-  return { importRecentAgentThreads, importNativeHistory };
+  const mirror = process.env.T3_NATIVE_SYNC === "1" ? new NativeMirror() : undefined;
+  if (mirror) {
+    yield* Effect.acquireRelease(
+      Effect.sync(() => mirror.start()),
+      () => Effect.sync(() => mirror.close()),
+    );
+    const refresh = Effect.gen(function* () {
+      if (!mirror.due()) return;
+      const roots = yield* projects.listShells();
+      const rows = yield* Effect.tryPromise(() => mirror.scan());
+      let conflicts = 0;
+      for (const row of rows) {
+        yield* Effect.gen(function* () {
+          const threadId = ThreadId.make(`import:${row.provider}:${row.id}`);
+          const existing = yield* Effect.option(orchestrator.getThreadRecords(threadId, ["runs"]));
+          const prior = Option.getOrUndefined(existing);
+          if (
+            prior &&
+            (prior.thread.deletedAt !== null || prior.thread.historyOrigin !== "v1_import")
+          ) {
+            mirror.accept(row);
+            return;
+          }
+          const project = prior
+            ? roots.find((p) => p.id === prior.thread.projectId)
+            : rootFor(row.cwd, roots, mirror.scratch);
+          if (!project || project.archivedAt) return;
+          if (
+            prior &&
+            prior.runs.some(
+              (run) =>
+                !["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(
+                  run.status,
+                ),
+            )
+          )
+            return;
+          const title = row.title.trim().slice(0, 500);
+          if (prior && title && prior.thread.title !== title && !prior.thread.titleRenamed) {
+            yield* orchestrator.dispatch({
+              type: "thread.metadata.update",
+              threadId,
+              title,
+              commandId: CommandId.make(randomUUID()),
+            });
+          }
+          if (prior && Boolean(prior.thread.archivedAt) !== row.archived) {
+            const commandId = CommandId.make(randomUUID());
+            if (row.archived)
+              yield* orchestrator.dispatch({ type: "thread.archive", threadId, commandId });
+            else yield* orchestrator.dispatch({ type: "thread.unarchive", threadId, commandId });
+          }
+          if (prior?.runs.length) {
+            mirror.accept(row);
+            return;
+          }
+          const messages = yield* Effect.tryPromise(() => mirror.history(row));
+          const providerInstanceId = ProviderInstanceId.make(row.provider);
+          const result = yield* importRecentAgentThreads(
+            { projectId: project.id, expectedWorkspaceRoot: project.workspaceRoot },
+            {
+              archived: row.archived,
+              outcome: {
+                _tag: "Importable",
+                worktree: null,
+                thread: {
+                  source: row.provider,
+                  providerInstanceId,
+                  providerSessionId: row.id,
+                  title,
+                  model: row.model,
+                  createdAt: row.createdAt,
+                  updatedAt: row.updatedAt,
+                  messages,
+                  omittedMessageCount: 0,
+                },
+                source: {
+                  provider: row.provider,
+                  providerInstanceId,
+                  providerSessionId: row.id,
+                  filePath: row.file || `native:${row.id}`,
+                  size: 0,
+                  mtimeMs: null,
+                  device: 0,
+                  inode: null,
+                  birthtimeMs: null,
+                },
+              },
+            },
+          );
+          if (result.skippedCount) conflicts++;
+          else mirror.accept(row);
+        }).pipe(
+          Effect.catch(() =>
+            Effect.sync(() => {
+              conflicts++;
+            }),
+          ),
+        );
+        yield* Effect.yieldNow;
+      }
+      if (conflicts)
+        mirror.overview = {
+          ...mirror.overview,
+          warnings: [...mirror.overview.warnings, `${conflicts} histories deferred or divergent`],
+        };
+    });
+    yield* refresh.pipe(
+      Effect.catchCause(() => Effect.logWarning("Native session refresh failed")),
+      Effect.andThen(Effect.sleep("5 seconds")),
+      Effect.forever,
+      Effect.forkScoped,
+    );
+  }
+  return { importRecentAgentThreads, importNativeHistory, nativeOverview: () => mirror?.overview };
 });
 
 type AgentSessionImporterShape = Effect.Success<typeof make>;

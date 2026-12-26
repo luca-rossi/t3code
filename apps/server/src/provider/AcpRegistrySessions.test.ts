@@ -259,6 +259,7 @@ it.effect(
         Layer.succeed(
           AgentSessionImporter.AgentSessionImporter,
           AgentSessionImporter.AgentSessionImporter.of({
+            nativeOverview: () => undefined,
             importRecentAgentThreads: () => Effect.die("unused"),
             importNativeHistory: ({ threadId, workspaceRoot }) =>
               Effect.sync(() => repaired.push({ threadId, workspaceRoot })).pipe(Effect.as(1)),

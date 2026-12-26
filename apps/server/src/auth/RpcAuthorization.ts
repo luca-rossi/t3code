@@ -346,6 +346,15 @@ const requiredScopesForRpcCall = (
   method: string,
   payload: unknown,
 ): ReadonlyArray<AuthEnvironmentScope> => {
+  if (
+    method === WS_METHODS.agentSessionsScan &&
+    typeof payload === "object" &&
+    payload !== null &&
+    "nativeOverview" in payload &&
+    payload.nativeOverview === true
+  ) {
+    return [AuthEnvironmentMaintainScope, AuthOrchestrationReadScope];
+  }
   if (method === WS_METHODS.serverRetryResourceTelemetry) {
     return [AuthEnvironmentMaintainScope, AuthDiagnosticsReadScope];
   }
