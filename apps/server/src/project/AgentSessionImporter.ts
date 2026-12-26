@@ -13,7 +13,8 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
-import { randomUUID } from "node:crypto";
+import * as Config from "effect/Config";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import { NativeMirror, rootFor } from "./NativeMirror.ts";
 import { DEFAULT_MODEL, DEFAULT_MODEL_BY_PROVIDER } from "@t3tools/contracts/model";
 import type {
@@ -680,16 +681,26 @@ const make = Effect.gen(function* () {
     return yield* commit(messages);
   });
 
-  const mirror = process.env.T3_NATIVE_SYNC === "1" ? new NativeMirror() : undefined;
+  const enabled = yield* Config.String("T3_NATIVE_SYNC").pipe(
+    Config.withDefault("0"),
+    Effect.orDie,
+  );
+  const mirror = enabled === "1" ? new NativeMirror() : undefined;
   if (mirror) {
     yield* Effect.acquireRelease(
       Effect.sync(() => mirror.start()),
       () => Effect.sync(() => mirror.close()),
     );
     const refresh = Effect.gen(function* () {
-      if (!mirror.due()) return;
+      const now = yield* DateTime.now;
+      const millis = DateTime.toEpochMillis(now);
+      if (!mirror.due(millis)) return;
+      const random = yield* SecureRandom.SecureRandom;
       const roots = yield* projects.listShells();
-      const rows = yield* Effect.tryPromise(() => mirror.scan());
+      const rows = yield* Effect.tryPromise({
+        try: () => mirror.scan(millis),
+        catch: (cause) => new AgentSessionScanError({ operation: "read-projects", cause }),
+      });
       let conflicts = 0;
       for (const row of rows) {
         yield* Effect.gen(function* () {
@@ -723,11 +734,11 @@ const make = Effect.gen(function* () {
               type: "thread.metadata.update",
               threadId,
               title,
-              commandId: CommandId.make(randomUUID()),
+              commandId: CommandId.make(yield* random.uuidV4()),
             });
           }
           if (prior && Boolean(prior.thread.archivedAt) !== row.archived) {
-            const commandId = CommandId.make(randomUUID());
+            const commandId = CommandId.make(yield* random.uuidV4());
             if (row.archived)
               yield* orchestrator.dispatch({ type: "thread.archive", threadId, commandId });
             else yield* orchestrator.dispatch({ type: "thread.unarchive", threadId, commandId });
@@ -736,7 +747,10 @@ const make = Effect.gen(function* () {
             mirror.accept(row);
             return;
           }
-          const messages = yield* Effect.tryPromise(() => mirror.history(row));
+          const messages = yield* Effect.tryPromise({
+            try: () => mirror.history(row),
+            catch: (cause) => new AgentSessionScanError({ operation: "read-projects", cause }),
+          });
           const providerInstanceId = ProviderInstanceId.make(row.provider);
           const result = yield* importRecentAgentThreads(
             { projectId: project.id, expectedWorkspaceRoot: project.workspaceRoot },
@@ -791,6 +805,7 @@ const make = Effect.gen(function* () {
       Effect.catchCause(() => Effect.logWarning("Native session refresh failed")),
       Effect.andThen(Effect.sleep("5 seconds")),
       Effect.forever,
+      Effect.provide(SecureRandom.layerWebCrypto),
       Effect.forkScoped,
     );
   }

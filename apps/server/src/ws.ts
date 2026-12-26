@@ -4834,11 +4834,11 @@ const layerWsRpc = (
           [WS_METHODS.attachmentsDelete]: (input) => deletePendingAttachment(input.attachmentId),
           [WS_METHODS.agentSessionsScan]: (input) =>
             input.nativeOverview
-              ? Effect.succeed({
+              ? Effect.map(DateTime.now, (now) => ({
                   candidates: [],
-                  scannedAt: new Date().toISOString(),
+                  scannedAt: DateTime.formatIso(now),
                   native: agentSessionImporter.nativeOverview(),
-                })
+                }))
               : agentSessionScanner.scan,
           [WS_METHODS.agentSessionsImport]: (input) =>
             agentSessionImporter.importRecentAgentThreads(input),
