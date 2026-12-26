@@ -1,0 +1,23 @@
+# Native sessions on Windows
+
+This fork can follow local Claude Desktop Code and Codex sessions. It is off by default. Start the server with `T3_NATIVE_SYNC=1` in its process environment. Set `T3_CLAUDE_SESSIONS` to the folder containing the desktop account directories if the Windows Store layout differs. The server honors `CLAUDE_CONFIG_DIR` and `CODEX_HOME`.
+
+Use a separate T3 home for the fork. Register the project folders you want before starting sync. The longest matching root wins. Unmatched sessions use the registered T3 scratch project when available. Run this only on a trusted personal server. Anyone with access to the imported threads can see their text.
+
+## What changes
+
+The server scans on startup, checks file notifications every five seconds and reconciles periodically. A scan runs to completion before another starts. Timing depends on history size. The native apps own schedules, hook commands and session metadata. The mirror imports visible messages, titles and archive state through T3 services. It never writes to provider databases. Close the server and unset the switch to stop watching. Existing imports remain in T3.
+
+A deleted T3 thread stays deleted. A locally changed conversation with a different message prefix or local runs keeps its own history. Automatic changes never dispatch prompts. Tool outputs, attachments, checkpoints, and a live streaming cursor are outside this mirror. Keep a backup before enabling it. Archive changes in a native app can move an imported thread in T3.
+
+## Jobs
+
+On desktop or web, open Settings → Scheduled tasks → Native jobs and hooks. The native list is independent of T3's scheduler. Filter by job name, review recorded runs, and inspect configured hook events and matchers. Open file uses your preferred host editor. Claude task files hold task instructions. Use the native app to change schedule enablement and heartbeat targets. Saving hook configuration can affect other sessions on the same host.
+
+The sidebar filter is per environment and only affects the primary sidebar. It leaves search and archives intact. The unattended option keeps Claude runs marked continued. Codex heartbeat targets remain visible because a heartbeat can reuse a real conversation. To restore everything select Show all sessions.
+
+## Updating the fork
+
+The Native mirror compatibility workflow tests a temporary rebase on a Windows runner every Monday and on manual dispatch. Enable Actions on the fork to run it. A passing run produces an unsigned Windows artifact. It does not publish releases or rewrite branches. Review the upstream changes and the test result before updating main. For a shared main branch, prefer merging a reviewed upstream revision so existing clones can fast-forward. Keep custom commits separate for possible upstream submission.
+
+Run `node --test scripts/native-mirror.test.mjs` with the repository's Node version to exercise synthetic provider homes without starting either provider.

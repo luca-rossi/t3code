@@ -2,6 +2,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { type M, msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { useSearchQueryHistoryStore } from "../searchQueryHistoryStore";
 import { attachSidebarTree } from "../lib/sidebarTree";
+import { useHiddenJobs } from "./NativeJobs";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -1236,7 +1237,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const isSearchingThreads = threadSearchQuery.trim().length > 0;
   const showRecentSearches = searchFocused && !isSearchingThreads && recentSearches.length > 0;
   const showThreadList = !isSearchingThreads && !showRecentSearches;
-  const allThreads = useQuietThreadShells(isSearchingThreads);
+  const hiddenJobs = useHiddenJobs(primaryEnvironmentId);
+  const unfiltered = useQuietThreadShells(isSearchingThreads);
+  const allThreads =
+    isSearchingThreads || !hiddenJobs.size
+      ? unfiltered
+      : unfiltered.filter(
+          (thread) => thread.environmentId !== primaryEnvironmentId || !hiddenJobs.has(thread.id),
+        );
   const threads =
     excludedEnvironmentIds.size === 0
       ? allThreads

@@ -1,4 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { NativeJobs } from "../NativeJobs";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { useAtomValue } from "@effect/atom-react";
 import { connectionStatusTitle } from "@t3tools/client-runtime/connection";
@@ -525,6 +526,7 @@ export function ScheduledTasksSettings(target: {
     : undefined;
   return (
     <SettingsPageContainer>
+      {linkedEnvironmentId && linkedEnvironmentConnected && <NativeJobs id={linkedEnvironmentId} />}
       <SettingsSection
         {...section}
         variant="plain"
