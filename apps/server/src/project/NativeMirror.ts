@@ -7,7 +7,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeZlib from "node:zlib";
-import * as NodeWorkers from "node:worker_threads";
+import * as NodeWorkerThreads from "node:worker_threads";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Synchronous digest keeps session identifiers and titles out of the disk cache.
 import * as NodeCrypto from "node:crypto";
 import type { NativeOverview } from "@t3tools/contracts/agentSessions";
@@ -137,7 +137,7 @@ export class NativeMirror {
   private modified = false;
   private readonly divergent = new Set<string>();
   private readonly retries = new Map<string, { revision: string; after: number; delay: number }>();
-  private worker?: NodeWorkers.Worker | undefined;
+  private worker?: NodeWorkerThreads.Worker | undefined;
   private pending = false;
   private readonly watchers: NodeFS.FSWatcher[] = [];
   private dirty = true;
@@ -188,7 +188,7 @@ export class NativeMirror {
       ? "../native-history-worker.ts"
       : "./native-history-worker.mjs";
     if (!this.worker) {
-      const instance = new NodeWorkers.Worker(new URL(entry, import.meta.url));
+      const instance = new NodeWorkerThreads.Worker(new URL(entry, import.meta.url));
       instance.unref();
       const reset = () => {
         if (this.worker === instance) this.worker = undefined;
@@ -213,7 +213,7 @@ export class NativeMirror {
         worker.once("exit", failed);
         worker.once("error", failed);
         try {
-          worker.postMessage({ row, codex: this.codex });
+          worker.postMessage({ row, codex: this.codex }, []);
         } catch {
           failed();
         }
