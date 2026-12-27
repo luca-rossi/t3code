@@ -24,6 +24,14 @@ Use **Show more** to see the rest of the folder or **All** to return to the usua
 
 Main is a sidebar preference. It does not merge transcripts, create agent relationships, send prompts or grant the lead access to other conversations.
 
+## Portfolio and Inbox
+
+In **Main**, expanded folders show running conversations alongside the lead and any pending requests. Idle projects without an active lead start folded unless pinned or already expanded by hand. Click a project heading to change its saved expansion state.
+
+**Portfolio** lists projects with active or pinned conversations. Projects needing attention come first, followed by those with work in progress. Select a row to open its Main or the first available active conversation. **Inbox** opens individual sessions with approvals, questions, guest requests, run failures, usage limits or unread results. Opening a request takes you to the conversation where you can respond.
+
+Both views look across project filters while respecting excluded environments and hidden jobs. They use the sessions T3 has loaded. Settled, snoozed and archived conversations stay out of these views. External CI checks and conflicts between worktrees are outside this inbox.
+
 ## Updating the fork
 
 The Native mirror compatibility workflow tests a temporary rebase on a Windows runner every Monday and on manual dispatch. Enable Actions on the fork to run it. A passing run produces an unsigned Windows artifact. It does not publish releases or rewrite branches. Review the upstream changes and the test result before updating main. For a shared main branch, prefer merging a reviewed upstream revision so existing clones can fast-forward. Keep custom commits separate for possible upstream submission.

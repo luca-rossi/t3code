@@ -5,6 +5,8 @@ import { attachSidebarTree } from "../lib/sidebarTree";
 import { useHiddenJobs } from "./NativeJobs";
 import { resolveThreadRequest } from "@t3tools/client-runtime/state/thread-status";
 import { MainContext, useMainPreferences, updateMainPreferences } from "./sidebar/ProjectMainView";
+import { ProjectActivityMenu } from "./sidebar/ProjectActivityMenu";
+import { activeInFolder } from "./sidebar/projectActivity";
 import { isMain, mainFolder, toggleMain, type MainPreferences } from "./sidebar/projectMain";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -659,10 +661,18 @@ function useSidebarThreads(input: {
     folderGroups === null
       ? null
       : groupSidebarThreadsByProject(folderGroups, activeThreads, keepEmpty).map((folder) => {
-          const collapsed = !resolveProjectExpanded(
-            projectExpandedById,
-            sidebarFolderExpansionKeys(folder.group),
-          );
+          const keys = sidebarFolderExpansionKeys(folder.group);
+          const foldIdle =
+            input.main.enabled &&
+            !folder.group.pinned &&
+            !keys.some((key) => projectExpandedById[key] !== undefined) &&
+            !folder.threads.some(
+              (thread) =>
+                isMain(input.main, thread) ||
+                activeInFolder(thread) ||
+                threadShellKey(thread) === routeRowThreadKey,
+            );
+          const collapsed = foldIdle || !resolveProjectExpanded(projectExpandedById, keys);
           const expansionKey = input.main.enabled
             ? "main:" + folder.group.projectKey
             : folder.group.projectKey;
@@ -675,9 +685,7 @@ function useSidebarThreads(input: {
                 folder.threads,
                 input.main,
                 showAll,
-                (thread) =>
-                  threadShellKey(thread) === routeRowThreadKey ||
-                  resolveThreadRequest(thread) !== null,
+                (thread) => threadShellKey(thread) === routeRowThreadKey || activeInFolder(thread),
                 pinnedThreads,
               ),
             };
@@ -752,7 +760,11 @@ function useSidebarThreads(input: {
     projectFolders,
     toggleProjectFolder: (group: SidebarProjectSnapshot) => {
       const keys = sidebarFolderExpansionKeys(group);
-      setProjectExpanded(keys, !resolveProjectExpanded(projectExpandedById, keys));
+      const folder = projectFolders?.find((item) => item.group.projectKey === group.projectKey);
+      setProjectExpanded(
+        keys,
+        folder?.collapsed ?? !resolveProjectExpanded(projectExpandedById, keys),
+      );
     },
     toggleProjectFolderShowAll: (projectKey: string) =>
       setShowAllFolderKeys((current) => {
@@ -3951,6 +3963,16 @@ function SidebarBody({
                   </SharedTooltipTrigger>
                 ))}
               </div>
+            )}
+            {showThreadList && projects.length > 0 && (
+              <ProjectActivityMenu
+                groups={projectGroups}
+                threads={listedThreads}
+                delegatedUnderParent={delegatedUnderParent}
+                main={main}
+                now={snoozeNow}
+                onOpen={navigateToThread}
+              />
             )}
             {scopedProjectGroups.length > 0 && !showEmptyState ? (
               <div className="mt-1 flex px-2">

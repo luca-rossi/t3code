@@ -355,6 +355,66 @@ function threadShell(projectId: ProjectId, index: number): EnvironmentThreadShel
   });
 }
 
+it("opens the designated Main and cross-project requests from the portfolio and inbox", async () => {
+  using stack = new DisposableStack();
+  const ui = useUiStateStore.getState();
+  stack.defer(() => useUiStateStore.setState(ui, true));
+  const { updateMainPreferences } = await import("./sidebar/ProjectMainView");
+  const { toggleMain, initialMainPreferences } = await import("./sidebar/projectMain");
+  const web = project("web");
+  const api = project("api");
+  const idle = project("idle");
+  const lead = threadShell(web.id, 1);
+  const request = { ...threadShell(api.id, 2), hasPendingApprovals: true };
+  updateMainPreferences(() => toggleMain(initialMainPreferences, lead));
+  stack.defer(() => updateMainPreferences(() => initialMainPreferences));
+  useUiStateStore.setState({
+    sidebarProjectScopeKeys: [],
+    sidebarExcludedEnvironmentIds: [],
+    projectExpandedById: {},
+  });
+  vi.mocked(useProjects).mockReturnValue([web, api, idle]);
+  vi.mocked(useQuietThreadShells).mockReturnValue([
+    threadShell(web.id, 0),
+    lead,
+    request,
+    threadShell(idle.id, 3),
+    { ...threadShell(web.id, 4), remoteWorking: true },
+  ]);
+  vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+  stack.defer(() => vi.mocked(useProjects).mockRestore());
+  stack.defer(() => vi.mocked(useQuietThreadShells).mockRestore());
+  stack.defer(() => vi.mocked(useThreadRouteTarget).mockRestore());
+  await using screen = await render(
+    <SidebarProvider>
+      <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+    </SidebarProvider>,
+    { router: "/local/thread-1" },
+  );
+  const navigate = vi.spyOn(screen.router!, "navigate").mockResolvedValue(undefined);
+  await expect.element(screen.getByText(/Main\s*Thread 1/).first()).toBeInTheDocument();
+  await expect.element(screen.getByText("Thread 0")).not.toBeInTheDocument();
+  await expect.element(screen.getByText("Thread 3")).not.toBeInTheDocument();
+  await expect.element(screen.getByText("Thread 4").first()).toBeInTheDocument();
+  await screen.getByRole("button", { name: "Portfolio" }).click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: /web.*Thread 1/i })
+    .click();
+  expect(navigate).toHaveBeenCalledWith(
+    expect.objectContaining({ params: expect.objectContaining({ threadId: lead.id }) }),
+  );
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  await screen.getByRole("button", { name: "Inbox 1" }).click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: /api.*Thread 2.*Approval/i })
+    .click();
+  expect(navigate).toHaveBeenLastCalledWith(
+    expect.objectContaining({ params: expect.objectContaining({ threadId: request.id }) }),
+  );
+});
+
 describe("sidebar render isolation", () => {
   // regression: #33100 Cmd+J re-rendered every sidebar row, which took hundreds of ms with many threads
   it("does not re-render thread rows when a quick Mod shortcut opens and focuses the terminal", async () => {
