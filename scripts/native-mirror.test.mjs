@@ -9,7 +9,9 @@ import { NativeMirror, rootFor, visibleMessages } from "../apps/server/src/proje
 NodeTest.test("native jobs, transcripts, hooks and archive revisions stay separate", async (t) => {
   const home = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "native-mirror-"));
   const desktop = NodePath.join(home, "desktop");
-  const m = new NativeMirror(home, { T3_CLAUDE_SESSIONS: desktop });
+  const env = { T3_CLAUDE_SESSIONS: desktop, T3CODE_HOME: home };
+  await NodeFSP.mkdir(NodePath.join(home, "userdata"));
+  const m = new NativeMirror(home, env);
   t.after(async () => {
     m.close();
     await NodeFSP.rm(home, { recursive: true, force: true });
@@ -79,10 +81,33 @@ NodeTest.test("native jobs, transcripts, hooks and archive revisions stay separa
   NodeAssert.equal((await m.history(rows[0]))[0].text, "Hello");
   NodeAssert.equal((await m.history(rows[1]))[0].text, "Answer");
   NodeAssert.equal(rows[1].archived, true);
-  rows.forEach((row) => m.accept(row));
+  for (const row of rows) NodeAssert.deepEqual(await m.readHistory(row), await m.history(row));
+  await NodeAssert.rejects(m.readHistory({ ...rows[0], file: NodePath.join(home, "missing") }));
+  NodeAssert.equal((await m.readHistory(rows[1]))[0].text, "Answer");
+  m.defer(rows[0], 0);
+  NodeAssert.deepEqual(await m.scan(59_999), [rows[1]]);
+  NodeAssert.deepEqual(await m.scan(60_000), rows);
+  rows.forEach((row) => m.accept(row, true, "local"));
+  await m.checkpoint();
+  const restarted = new NativeMirror(home, env);
+  await restarted.scan(0);
+  for (const row of rows) {
+    NodeAssert.equal(restarted.restore(row, "local"), true);
+    NodeAssert.equal(restarted.restore(row, "edited"), false);
+  }
+  NodeAssert.deepEqual(await restarted.scan(0), []);
+  restarted.report();
+  NodeAssert.match(restarted.overview.warnings[0], /2 histories differ/);
+  const checkpoint = await NodeFSP.readFile(
+    NodePath.join(home, "userdata", "native-history-v1.json"),
+    "utf8",
+  );
+  NodeAssert.ok(!checkpoint.includes(cid) && !checkpoint.includes(id));
+  restarted.close();
   NodeAssert.deepEqual(await m.scan(0), []);
   await save(source, { ...meta, isArchived: true, title: "Changed" });
   const [changed] = await m.scan(0);
+  NodeAssert.equal(restarted.restore(changed, "local"), false);
   NodeAssert.equal(changed.archived, true);
   NodeAssert.equal(changed.title, "Changed");
   m.accept(changed);

@@ -176,7 +176,11 @@ const make = Effect.gen(function* () {
   const ceiling = settingsService.managedPolicy?.limits?.maxRuntimeMode;
   const importRecentAgentThreads = Effect.fn("importRecentAgentThreadsV2")(function* (
     input: AgentSessionImportInput,
-    native?: { outcome: AgentSessionScanner.AgentSessionRecentThread; archived: boolean },
+    native?: {
+      outcome: AgentSessionScanner.AgentSessionRecentThread;
+      archived: boolean;
+      onDivergence?: () => void;
+    },
   ) {
     const project = yield* projects.getById(input.projectId).pipe(
       Effect.mapError((cause) => new AgentSessionScanError({ operation: "read-projects", cause })),
@@ -559,6 +563,7 @@ const make = Effect.gen(function* () {
           importedThreadIds.add(threadId);
           importedCount += 1;
         } else if (imported !== "existing") {
+          if (imported === "thread-diverged") native?.onDivergence?.();
           skip(imported);
         }
       }),
@@ -701,7 +706,7 @@ const make = Effect.gen(function* () {
         try: () => mirror.scan(millis),
         catch: (cause) => new AgentSessionScanError({ operation: "read-projects", cause }),
       });
-      let conflicts = 0;
+      const byId = new Map(roots.map((root) => [root.id, root]));
       for (const row of rows) {
         yield* Effect.gen(function* () {
           const threadId = ThreadId.make(`import:${row.provider}:${row.id}`);
@@ -715,7 +720,7 @@ const make = Effect.gen(function* () {
             return;
           }
           const project = prior
-            ? roots.find((p) => p.id === prior.thread.projectId)
+            ? byId.get(prior.thread.projectId)
             : rootFor(row.cwd, roots, mirror.scratch);
           if (!project || project.archivedAt) return;
           if (
@@ -747,15 +752,21 @@ const make = Effect.gen(function* () {
             mirror.accept(row);
             return;
           }
+          const localRevision = prior && DateTime.formatIso(prior.thread.updatedAt);
+          if (localRevision && mirror.restore(row, localRevision)) return;
           const messages = yield* Effect.tryPromise({
-            try: () => mirror.history(row),
+            try: () => mirror.readHistory(row),
             catch: (cause) => new AgentSessionScanError({ operation: "read-projects", cause }),
           });
           const providerInstanceId = ProviderInstanceId.make(row.provider);
+          let divergent = false;
           const result = yield* importRecentAgentThreads(
             { projectId: project.id, expectedWorkspaceRoot: project.workspaceRoot },
             {
               archived: row.archived,
+              onDivergence: () => {
+                divergent = true;
+              },
               outcome: {
                 _tag: "Importable",
                 worktree: null,
@@ -784,22 +795,19 @@ const make = Effect.gen(function* () {
               },
             },
           );
-          if (result.skippedCount) conflicts++;
-          else mirror.accept(row);
+          if (result.skippedCount && !divergent) mirror.defer(row, millis);
+          else mirror.accept(row, divergent, localRevision);
         }).pipe(
           Effect.catch(() =>
             Effect.sync(() => {
-              conflicts++;
+              mirror.defer(row, millis);
             }),
           ),
         );
         yield* Effect.yieldNow;
       }
-      if (conflicts)
-        mirror.overview = {
-          ...mirror.overview,
-          warnings: [...mirror.overview.warnings, `${conflicts} histories deferred or divergent`],
-        };
+      yield* Effect.promise(() => mirror.checkpoint());
+      mirror.report();
     });
     yield* refresh.pipe(
       Effect.catchCause(() => Effect.logWarning("Native session refresh failed")),

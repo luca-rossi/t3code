@@ -7,6 +7,9 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeZlib from "node:zlib";
+import * as NodeWorkers from "node:worker_threads";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Synchronous digest keeps session identifiers and titles out of the disk cache.
+import * as NodeCrypto from "node:crypto";
 import type { NativeOverview } from "@t3tools/contracts/agentSessions";
 
 type Entry<T extends "jobs" | "runs" | "hooks"> = NativeOverview[T][number];
@@ -128,6 +131,14 @@ export class NativeMirror {
     { mtime: number; size: number; row: NativeRow; run?: Entry<"runs"> }
   >();
   private readonly fingerprints = new Map<string, string>();
+  private readonly cacheFile: string | undefined;
+  private saved: Record<string, unknown> = {};
+  private loaded = false;
+  private modified = false;
+  private readonly divergent = new Set<string>();
+  private readonly retries = new Map<string, { revision: string; after: number; delay: number }>();
+  private worker?: NodeWorkers.Worker | undefined;
+  private pending = false;
   private readonly watchers: NodeFS.FSWatcher[] = [];
   private dirty = true;
   private nextScan = 0;
@@ -144,6 +155,8 @@ export class NativeMirror {
         "claude-code-sessions",
       );
     this.scratch = NodePath.join(env.T3CODE_HOME || NodePath.join(home, ".t3"), "scratch");
+    if (env.T3CODE_HOME)
+      this.cacheFile = NodePath.join(env.T3CODE_HOME, "userdata", "native-history-v1.json");
   }
   start() {
     for (const dir of [this.desktop, this.codex, this.claude]) {
@@ -165,12 +178,59 @@ export class NativeMirror {
   }
   close() {
     for (const w of this.watchers) w.close();
+    void this.worker?.terminate();
+    this.worker = undefined;
+  }
+  // The importer awaits each row. Never queue a second large transcript in memory.
+  async readHistory(row: NativeRow): Promise<Text[]> {
+    if (this.pending) throw new Error("Concurrent native history read");
+    const entry = import.meta.url.endsWith(".ts")
+      ? "../native-history-worker.ts"
+      : "./native-history-worker.mjs";
+    if (!this.worker) {
+      const instance = new NodeWorkers.Worker(new URL(entry, import.meta.url));
+      instance.unref();
+      const reset = () => {
+        if (this.worker === instance) this.worker = undefined;
+      };
+      instance.on("error", reset);
+      instance.once("exit", reset);
+      this.worker = instance;
+    }
+    const worker = this.worker;
+    this.pending = true;
+    try {
+      return await new Promise<Text[]>((resolve, reject) => {
+        const done = (messages: Text[] | null) => {
+          worker.off("message", done);
+          worker.off("exit", failed);
+          worker.off("error", failed);
+          if (messages) resolve(messages);
+          else reject(new Error("Native history unavailable"));
+        };
+        const failed = () => done(null);
+        worker.once("message", done);
+        worker.once("exit", failed);
+        worker.once("error", failed);
+        try {
+          worker.postMessage({ row, codex: this.codex });
+        } catch {
+          failed();
+        }
+      });
+    } finally {
+      this.pending = false;
+    }
   }
   due(now: number) {
     return this.dirty || now >= this.nextScan;
   }
   async scan(now: number) {
     this.dirty = false;
+    if (!this.loaded && this.cacheFile) {
+      this.loaded = true;
+      this.saved = await json(this.cacheFile).catch(() => ({}));
+    }
     this.nextScan = now + 60_000;
     const rows: NativeRow[] = [],
       jobs: Entry<"jobs">[] = [],
@@ -350,17 +410,73 @@ export class NativeMirror {
       hooks,
       warnings: [...new Set(warnings)],
     };
-    return rows.filter(
-      (r) => r.createdAt && this.fingerprints.get(r.provider + r.id) !== r.revision,
-    );
+    return rows.filter((r) => {
+      const key = r.provider + r.id;
+      const retry = this.retries.get(key);
+      return (
+        r.createdAt &&
+        this.fingerprints.get(key) !== r.revision &&
+        (!retry || retry.revision !== r.revision || now >= retry.after)
+      );
+    });
   }
-  accept(row: NativeRow) {
-    this.fingerprints.set(row.provider + row.id, row.revision);
+  private stamp(row: NativeRow, localRevision: string) {
+    return {
+      key: NodeCrypto.hash("sha256", row.provider + row.id),
+      revision: NodeCrypto.hash("sha256", JSON.stringify([row.revision, localRevision])),
+    };
   }
-  async history(row: NativeRow) {
+  restore(row: NativeRow, localRevision: string) {
+    const { key, revision } = this.stamp(row, localRevision);
+    const status = object(this.saved[key]);
+    if (status.revision !== revision || typeof status.divergent !== "boolean") return false;
+    this.accept(row, status.divergent);
+    return true;
+  }
+  async checkpoint() {
+    if (!this.modified || !this.cacheFile) return;
+    const path = this.cacheFile + "." + NodeCrypto.randomBytes(12).toString("hex");
+    try {
+      await NodeFSP.writeFile(path, JSON.stringify(this.saved), { flag: "wx", mode: 0o600 });
+      await NodeFSP.rename(path, this.cacheFile);
+      this.modified = false;
+    } catch {
+      await NodeFSP.unlink(path).catch(() => undefined);
+      this.overview = {
+        ...this.overview,
+        warnings: [...this.overview.warnings, "Native history cache unavailable"],
+      };
+    }
+  }
+  accept(row: NativeRow, divergent = false, localRevision?: string) {
+    if (this.cacheFile && localRevision) {
+      const { key, revision } = this.stamp(row, localRevision);
+      this.saved[key] = { revision, divergent };
+      this.modified = true;
+    }
+    const key = row.provider + row.id;
+    this.fingerprints.set(key, row.revision);
+    this.retries.delete(key);
+    if (divergent) this.divergent.add(key);
+    else this.divergent.delete(key);
+  }
+  defer(row: NativeRow, now: number) {
+    const key = row.provider + row.id;
+    const prior = this.retries.get(key);
+    const delay = prior?.revision === row.revision ? Math.min(prior.delay * 2, 900_000) : 60_000;
+    this.retries.set(key, { revision: row.revision, after: now + delay, delay });
+  }
+  report() {
+    const warnings = [...this.overview.warnings];
+    if (this.divergent.size)
+      warnings.push(`${this.divergent.size} histories differ from local copies`);
+    if (this.retries.size) warnings.push(`${this.retries.size} histories awaiting retry`);
+    this.overview = { ...this.overview, warnings };
+  }
+  async history(row: NativeRow, codex = this.codex) {
     if (row.provider === "codex") {
       try {
-        const messages = sqlite(NodePath.join(this.codex, "thread_history_1.sqlite"), (db) => {
+        const messages = sqlite(NodePath.join(codex, "thread_history_1.sqlite"), (db) => {
           const result: Text[] = [];
           for (const item of db
             .prepare(
@@ -383,7 +499,7 @@ export class NativeMirror {
       } catch {
         /* Legacy installations only store rollouts. */
       }
-      const rel = NodePath.relative(this.codex, row.file);
+      const rel = NodePath.relative(codex, row.file);
       if (!/^(sessions|archived_sessions)[\\/]/.test(rel) || !rel.endsWith(row.id + ".jsonl"))
         return [];
     }
