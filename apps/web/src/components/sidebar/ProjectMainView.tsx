@@ -1,4 +1,4 @@
-import { createContext, useContext, useMemo, useSyncExternalStore } from "react";
+import { createContext, useContext, useSyncExternalStore } from "react";
 import { T } from "gt-react";
 import {
   initialMainPreferences,
@@ -33,7 +33,7 @@ function parse(value: string | null): MainPreferences {
 }
 export function useMainPreferences() {
   const value = useSyncExternalStore(subscribe, snapshot, () => null);
-  return useMemo(() => parse(value), [value]);
+  return parse(value);
 }
 export function updateMainPreferences(update: (current: MainPreferences) => MainPreferences) {
   localStorage.setItem(storageKey, JSON.stringify(update(parse(snapshot()))));
@@ -44,7 +44,7 @@ export function MainBadge({ thread }: { thread: ProjectThread }) {
   const prefs = useContext(MainContext);
   if (!isMain(prefs, thread)) return null;
   return (
-    <span className="me-1.5 rounded bg-primary/10 px-1 py-0.5 text-[10px] font-semibold text-primary">
+    <span className="me-1.5 rounded bg-primary/10 px-1 py-0.5 text-3xs font-semibold text-primary">
       <T>Main</T>
     </span>
   );

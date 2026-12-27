@@ -196,6 +196,7 @@ import {
   buildThreadRouteParams,
   resolveActiveThreadRouteRef,
   resolveThreadRouteTarget,
+  type ThreadRouteTarget,
 } from "../threadRoutes";
 import type { SidebarThreadSummary } from "../types";
 import { resolveSidebarRowLayout } from "./sidebar/sidebarRowLayout";
@@ -1038,18 +1039,21 @@ function readRouteThreadKey(router: AnyRouter): string | null {
 
 export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReveal }) {
   const main = useMainPreferences();
+  const routeTarget = useShownThreadRouteTarget().shownTarget;
   return (
     <MainContext.Provider value={main}>
-      <SidebarBody main={main} routeReveal={routeReveal} />
+      <SidebarBody main={main} routeReveal={routeReveal} routeTarget={routeTarget} />
     </MainContext.Provider>
   );
 }
 
 function SidebarBody({
   routeReveal,
+  routeTarget,
   main,
 }: {
   routeReveal: SidebarRouteReveal;
+  routeTarget: ThreadRouteTarget | null;
   main: MainPreferences;
 }) {
   const gt = useGT();
@@ -1158,7 +1162,6 @@ function SidebarBody({
   const rangeSelectTo = useThreadSelectionStore((s) => s.rangeSelectTo);
   const acknowledgeWoke = useMarkThreadVisited();
   // A Settings or Usage modal keeps the thread behind it current.
-  const routeTarget = useShownThreadRouteTarget().shownTarget;
   // Read matches, not location, so this agrees with the params routeTarget reads.
   const routeUtilityPathname = useMatches({
     select: (matches) =>

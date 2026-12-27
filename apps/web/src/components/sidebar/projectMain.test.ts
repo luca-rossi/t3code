@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it } from "vite-plus/test";
 import { initialMainPreferences, isMain, mainFolder, toggleMain } from "./projectMain";
 
 const recent = { environmentId: "local", projectId: "project", id: "latest" };
