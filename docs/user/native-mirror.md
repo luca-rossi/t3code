@@ -22,7 +22,19 @@ Select **Main** above the desktop or web sidebar to group active conversations b
 
 Use **Show more** to see the rest of the folder or **All** to return to the usual sidebar. Search still finds folded conversations. An expanded folder keeps the open conversation and requests for approval or input visible. Pinned conversations remain on the pinned shelf. A folder without an available main previews the latest active conversation without assigning it. Settled, snoozed and archived conversations keep their existing status.
 
-Main is a sidebar preference. It does not merge transcripts, create agent relationships, send prompts or grant the lead access to other conversations.
+Choosing a Main does not merge transcripts, send prompts or grant it new access. It only acts when you send it a message or use **Coordinate**.
+
+## Coordinate from Main
+
+A project's Main shows **Coordinate** above its composer. Each request starts one ordinary turn in Main, queued behind any turn already running. Your composer draft stays where it is.
+
+- **Brief me** reads the project's sessions and reports progress, blockers and decisions you owe.
+- **Assign work** queues your objective in the sessions you select. With none selected, Main delegates to up to three new workers.
+- **Collect results** compares what sessions finished and flags conflicting edits.
+
+Select up to six sessions to limit a request to them. Sessions waiting on you and subagents can be read but not assigned work. Assigning is off in plan mode. Main keeps its own permission mode, so it still asks for the approvals it normally would and can only message sessions whose modes are within its own.
+
+The limits on sessions and reading are instructions to the agent in your request, not a separate permission boundary. Choose a Main whose permission mode you trust for this work.
 
 ## Portfolio and Inbox
 

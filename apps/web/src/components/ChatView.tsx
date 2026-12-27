@@ -373,6 +373,8 @@ import {
 } from "../state/entities";
 import { useEnvironmentShellHasSnapshot } from "../state/shell";
 import { ChatComposer, type ChatComposerHandle } from "./chat/ChatComposer";
+import { MainCoordinator } from "./chat/MainCoordinator";
+import { canCoordinate, queuedThreadMessage } from "./chat/mainCoordination";
 import {
   buildComposerPromptHistoryEntries,
   type ComposerPromptHistory,
@@ -2287,26 +2289,28 @@ export default function ChatView(props: ChatViewProps) {
     scheduleComposerFocusStable();
   };
   const insertArtifactTemplateStable = useStableCallback(insertArtifactTemplate);
-  const sendAppMessage = async (text: string) => {
+  const queueThreadMessage = async (text: string, interactionMode: ProviderInteractionMode) => {
     if (!isServerThread || activeThreadId === null) {
       throw new Error(gt`Messages from apps need a started thread.`);
     }
-    const result = await startThreadTurn({
-      environmentId,
-      input: {
+    const result = await startThreadTurn(
+      queuedThreadMessage({
+        environmentId,
         threadId: activeThreadId,
-        message: { messageId: newMessageId(), role: "user", text, attachments: [] },
+        messageId: newMessageId(),
+        text,
         runtimeMode,
-        interactionMode: DEFAULT_INTERACTION_MODE,
-        dispatchMode: "queue",
-      },
-    });
+        interactionMode,
+      }),
+    );
     if (result._tag === "Failure") {
       const error = squashAtomCommandFailure(result);
       throw error instanceof Error ? error : new Error(gt`Could not send the app's message.`);
     }
   };
-  const sendAppMessageStable = useStableCallback(sendAppMessage);
+  const sendAppMessageStable = useStableCallback((text: string) =>
+    queueThreadMessage(text, DEFAULT_INTERACTION_MODE),
+  );
   const queuedRunsControlRef = useRef<QueuedRunsControlHandle>(null);
   const steerNextQueuedMessage = (repeat = false) =>
     routeKind !== "draft" && queuedRunsControlRef.current?.steerNext(repeat) === true;
@@ -4534,6 +4538,23 @@ export default function ChatView(props: ChatViewProps) {
                                 }
                               />
                             ) : null}
+                            {serverThread &&
+                              !serverThread.archivedAt &&
+                              canCoordinate({
+                                canOperateThread,
+                                composerMounted,
+                                embedded: !!embedded,
+                              }) && (
+                                <MainCoordinator
+                                  key={composerDraftTargetKey}
+                                  main={serverThread}
+                                  plan={serverThread.interactionMode === "plan"}
+                                  blocked={!canRunThreadCommand || composerSendHeld}
+                                  onSend={(text) =>
+                                    queueThreadMessage(text, serverThread.interactionMode)
+                                  }
+                                />
+                              )}
                             {!composerMounted ? null : (
                               <ChatComposer
                                 onPromptEdit={prepareWorktreeOnEdit}
