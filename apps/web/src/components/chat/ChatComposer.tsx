@@ -507,6 +507,8 @@ export interface ChatComposerHandle {
     selectedModelSelection: ModelSelection;
     multipleModelSelections: ReadonlyArray<ModelSelection> | null;
     providerAvailable: boolean;
+    /** Why the selected provider or permission mode cannot run a turn. */
+    turnBlockReason: string | null;
     selectedProvider: ProviderDriverKind;
     selectedModel: string;
     selectedProviderModels: ReadonlyArray<ServerProvider["models"][number]>;
@@ -1386,6 +1388,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         runtimeModeCeilingDenial ??
         (multipleModelSelections === null ? providerSendBlockReason : null)));
   const isSendDisabled = sendDisabledReason !== null;
+  const turnBlockReason =
+    runtimeModeCeilingDenial ??
+    providerSendBlockReason ??
+    (noProviderAvailable ? gt`Enable a provider in Settings to send a message` : null);
   const selectedProviderStatus = selectedProviderEntry?.snapshot ?? null;
   const selectedProviderSkills = selectedProviderStatus
     ? resolveProviderSkillsForCwd(selectedProviderStatus, gitCwd)
@@ -4890,6 +4896,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         providerAvailable:
           multipleModelSelections !== null ||
           (!noProviderAvailable && providerSendBlockReason === null),
+        turnBlockReason,
         selectedProvider,
         selectedModel,
         selectedProviderModels,
@@ -4978,6 +4985,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       routeKind,
       noProviderAvailable,
       providerSendBlockReason,
+      turnBlockReason,
       selectedPromptEffort,
       selectedProvider,
       selectedProviderModels,

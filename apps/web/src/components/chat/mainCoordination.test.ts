@@ -19,7 +19,6 @@ const assignment = {
   action: "assign" as const,
   objective: "Check the queue",
   selected: [sibling.id],
-  plan: false,
 };
 
 it("requires an operator and a mounted, standalone composer", () => {
@@ -61,7 +60,8 @@ it("keeps only available siblings and the lead's own children in the exact envir
     ],
     now,
   );
-  expect(rows.map((row) => row.thread.id)).toEqual([child.id, sibling.id]);
+  expect(rows.map((row) => row.thread.id)).toEqual(expect.arrayContaining([child.id, sibling.id]));
+  expect(rows).toHaveLength(2);
   expect(coordinationMessage({ ...assignment, team: rows, selected: [child.id] })).toBeNull();
 });
 
@@ -75,14 +75,24 @@ it("never falls back to creating workers for stale, duplicate or blocked targets
   expect(coordinationMessage({ ...assignment, selected: [] })).toContain("delegate_task");
 });
 
-it("blocks both kinds of assignment in plan mode but allows a read request", () => {
-  expect(coordinationMessage({ ...assignment, plan: true })).toBeNull();
-  expect(coordinationMessage({ ...assignment, plan: true, selected: [] })).toBeNull();
-  for (const action of ["brief", "collect"] as const) {
-    const text = coordinationMessage({ ...assignment, plan: true, action });
-    expect(text).toContain("Read only");
-    expect(text).not.toContain("delegate_task");
-  }
+it("offers the lead's finished workers for reading but not other settled sessions", () => {
+  const settled = { ...sibling, settledOverride: "settled" as const };
+  const worker = {
+    ...settled,
+    id: ThreadId.make("finished-worker"),
+    lineage: {
+      ...sibling.lineage,
+      relationshipToParent: "subagent" as const,
+      parentThreadId: main.id,
+    },
+  };
+  const rows = coordinationTeam(main, [settled, worker], now);
+  expect(rows.map((row) => row.thread.id)).toEqual([worker.id]);
+  const read = { ...assignment, team: rows, selected: [worker.id] };
+  const text = coordinationMessage({ ...read, action: "collect" });
+  expect(text).toContain("Read only");
+  expect(text).not.toContain("settled or snoozed");
+  expect(coordinationMessage(read)).toBeNull();
 });
 
 it("queues the user's request to Main once with its existing authority", async () => {
@@ -107,11 +117,11 @@ it("queues the user's request to Main once with its existing authority", async (
   const lock = { current: false };
   expect(
     await dispatchCoordination(coordinationMessage({ ...assignment, team: [] }), lock, send),
-  ).toBe(false);
+  ).toBe("busy");
   expect(queue).not.toHaveBeenCalled();
   const first = dispatchCoordination(text, lock, send);
-  expect(await dispatchCoordination(text, lock, send)).toBe(false);
-  expect(await first).toBe(true);
+  expect(await dispatchCoordination(text, lock, send)).toBe("busy");
+  expect(await first).toBe("sent");
   expect(queue).toHaveBeenCalledTimes(1);
   expect(queue).toHaveBeenCalledWith({
     environmentId: main.environmentId,
@@ -128,9 +138,7 @@ it("queues the user's request to Main once with its existing authority", async (
 it("releases the submission lock after a rejected send without retrying", async () => {
   const send = vi.fn<(text: string) => Promise<void>>().mockRejectedValue(new Error("offline"));
   const lock = { current: false };
-  await expect(dispatchCoordination(coordinationMessage(assignment), lock, send)).rejects.toThrow(
-    "offline",
-  );
+  expect(await dispatchCoordination(coordinationMessage(assignment), lock, send)).toBe("failed");
   expect(send).toHaveBeenCalledTimes(1);
   expect(lock.current).toBe(false);
 });

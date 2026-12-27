@@ -32,7 +32,7 @@ A project's Main shows **Coordinate** above its composer. Each request starts on
 - **Assign work** queues your objective in the sessions you select. With none selected, Main delegates to up to three new workers.
 - **Collect results** compares what sessions finished and flags conflicting edits.
 
-Select up to six sessions to limit a request to them. Sessions waiting on you and subagents can be read but not assigned work. Assigning is off in plan mode. Main keeps its own permission mode, so it still asks for the approvals it normally would and can only message sessions whose modes are within its own.
+Select up to six sessions to limit a request to them. Sessions waiting on you and subagents can be read but not assigned work. The turn uses the model and permission mode shown in Main's composer, so Main still asks for the approvals it normally would and can only message sessions whose modes are within its own.
 
 The limits on sessions and reading are instructions to the agent in your request, not a separate permission boundary. Choose a Main whose permission mode you trust for this work.
 

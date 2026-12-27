@@ -2289,7 +2289,7 @@ export default function ChatView(props: ChatViewProps) {
     scheduleComposerFocusStable();
   };
   const insertArtifactTemplateStable = useStableCallback(insertArtifactTemplate);
-  const queueThreadMessage = async (text: string, interactionMode: ProviderInteractionMode) => {
+  const queueThreadMessage = async (text: string, modelSelection?: ModelSelection) => {
     if (!isServerThread || activeThreadId === null) {
       throw new Error(gt`Messages from apps need a started thread.`);
     }
@@ -2300,7 +2300,8 @@ export default function ChatView(props: ChatViewProps) {
         messageId: newMessageId(),
         text,
         runtimeMode,
-        interactionMode,
+        interactionMode: DEFAULT_INTERACTION_MODE,
+        modelSelection,
       }),
     );
     if (result._tag === "Failure") {
@@ -2308,9 +2309,7 @@ export default function ChatView(props: ChatViewProps) {
       throw error instanceof Error ? error : new Error(gt`Could not send the app's message.`);
     }
   };
-  const sendAppMessageStable = useStableCallback((text: string) =>
-    queueThreadMessage(text, DEFAULT_INTERACTION_MODE),
-  );
+  const sendAppMessageStable = useStableCallback((text: string) => queueThreadMessage(text));
   const queuedRunsControlRef = useRef<QueuedRunsControlHandle>(null);
   const steerNextQueuedMessage = (repeat = false) =>
     routeKind !== "draft" && queuedRunsControlRef.current?.steerNext(repeat) === true;
@@ -2596,6 +2595,33 @@ export default function ChatView(props: ChatViewProps) {
     }
     return result;
   };
+  const startCoordination = async (text: string) => {
+    if (activeThreadId === null) return queueThreadMessage(text);
+    // Read before the first await: the composer follows the route, so after the user switches
+    // threads it holds the other thread's model.
+    const modelSelection = composerRef.current?.getSendContext().selectedModelSelection;
+    // A queued message carries no modes, so save what the composer shows, as its own send does.
+    const settings = await persistThreadSettingsForNextTurn({
+      threadId: activeThreadId,
+      createdAt: new Date().toISOString(),
+      runtimeMode,
+      interactionMode: DEFAULT_INTERACTION_MODE,
+    });
+    if (settings._tag === "Failure") throw squashAtomCommandFailure(settings);
+    return queueThreadMessage(text, modelSelection);
+  };
+  const sendCoordinationStable = useStableCallback((text: string) =>
+    startCoordination(text).catch((error: unknown) => {
+      // The dialog unmounts when the user opens another thread, so Main keeps the error instead.
+      if (currentRouteThreadKeyRef.current !== routeThreadKey) {
+        setThreadError(
+          activeThreadId,
+          gt`Could not confirm the turn. Check Main before trying again.`,
+        );
+      }
+      throw error;
+    }),
+  );
 
   const {
     showScrollToBottom,
@@ -4192,6 +4218,24 @@ export default function ChatView(props: ChatViewProps) {
   } = activeThread;
   const detailsTaskList = embedded ? null : findLatestTaskList(serverProjection);
 
+  const sendDisabledReason = !canOperateThread
+    ? gt`This connection cannot change threads.`
+    : ((missingWorkspace && !queuedRunEdit.isEditing ? gt`Workspace folder missing` : null) ??
+      threadHandoffSendBlockReason(activeThreadShell, messages) ??
+      (isEnvironmentChanging
+        ? gt`Preparing machine`
+        : isRevertingCheckpoint
+          ? gt`Rewinding conversation`
+          : feedbackUploading
+            ? gt`Sending feedback`
+            : threadLoadError !== null
+              ? gt`Could not load conversation`
+              : threadDetailLoading
+                ? gt`Messages loading`
+                : worktreeSetupBlocksSend
+                  ? gt`Preparing worktree`
+                  : projectCloneSendBlockReason));
+
   const content = (
     <div
       ref={setWorkspaceLayoutElement}
@@ -4546,13 +4590,21 @@ export default function ChatView(props: ChatViewProps) {
                                 embedded: !!embedded,
                               }) && (
                                 <MainCoordinator
-                                  key={composerDraftTargetKey}
+                                  key={routeThreadKey}
                                   main={serverThread}
-                                  plan={serverThread.interactionMode === "plan"}
-                                  blocked={!canRunThreadCommand || composerSendHeld}
-                                  onSend={(text) =>
-                                    queueThreadMessage(text, serverThread.interactionMode)
+                                  blockedReason={
+                                    sendDisabledReason ??
+                                    (activeEnvironmentUnavailable
+                                      ? gt`Reconnecting to the environment. Try again once it is connected.`
+                                      : null) ??
+                                    (!canRunThreadCommand || composerSendHeld
+                                      ? gt`Main’s composer is busy. Finish its pending answer, edit or upload first.`
+                                      : null)
                                   }
+                                  readTurnBlockReason={() =>
+                                    composerRef.current?.getSendContext().turnBlockReason ?? null
+                                  }
+                                  onSend={sendCoordinationStable}
                                 />
                               )}
                             {!composerMounted ? null : (
@@ -4599,27 +4651,7 @@ export default function ChatView(props: ChatViewProps) {
                                 }
                                 canResume={canResume && missingWorkspace === null}
                                 isRevertingCheckpoint={isRevertingCheckpoint}
-                                sendDisabledReason={
-                                  !canOperateThread
-                                    ? gt`This connection cannot change threads.`
-                                    : ((missingWorkspace && !queuedRunEdit.isEditing
-                                        ? gt`Workspace folder missing`
-                                        : null) ??
-                                      threadHandoffSendBlockReason(activeThreadShell, messages) ??
-                                      (isEnvironmentChanging
-                                        ? gt`Preparing machine`
-                                        : isRevertingCheckpoint
-                                          ? gt`Rewinding conversation`
-                                          : feedbackUploading
-                                            ? gt`Sending feedback`
-                                            : threadLoadError !== null
-                                              ? gt`Could not load conversation`
-                                              : threadDetailLoading
-                                                ? gt`Messages loading`
-                                                : worktreeSetupBlocksSend
-                                                  ? gt`Preparing worktree`
-                                                  : projectCloneSendBlockReason))
-                                }
+                                sendDisabledReason={sendDisabledReason}
                                 isPreparingWorktree={isPreparingWorktree && !sendQueuesBehindSetup}
                                 scrollToEndShown={showScrollToBottom && !isThreadFindActive}
                                 bannerItems={
