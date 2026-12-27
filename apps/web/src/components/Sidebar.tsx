@@ -3,6 +3,9 @@ import { type M, msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { useSearchQueryHistoryStore } from "../searchQueryHistoryStore";
 import { attachSidebarTree } from "../lib/sidebarTree";
 import { useHiddenJobs } from "./NativeJobs";
+import { resolveThreadRequest } from "@t3tools/client-runtime/state/thread-status";
+import { MainContext, useMainPreferences, updateMainPreferences } from "./sidebar/ProjectMainView";
+import { isMain, mainFolder, toggleMain, type MainPreferences } from "./sidebar/projectMain";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -201,6 +204,7 @@ import {
   buildDraftActionMenuItems,
   buildGroupMenuItems,
   buildSidebarThreadMenuItems,
+  type ThreadActionMenuId,
   canMarkLatestRunUnread,
   joinMenuGroups,
   isThreadTriageAction,
@@ -534,6 +538,7 @@ function routeThreadOnly(
 
 // Separate hooks cache maps independently of later Sidebar hooks and preserve dnd-kit inputs.
 function useSidebarThreads(input: {
+  readonly main: MainPreferences;
   readonly projectScopeKey: string | null;
   readonly scopedProjectKeys: ReadonlySet<string> | null;
   readonly serverConfigs: ReadonlySet<EnvironmentId>;
@@ -657,7 +662,25 @@ function useSidebarThreads(input: {
             projectExpandedById,
             sidebarFolderExpansionKeys(folder.group),
           );
-          const showAll = !collapsed && showAllFolderKeys.has(folder.group.projectKey);
+          const expansionKey = input.main.enabled
+            ? "main:" + folder.group.projectKey
+            : folder.group.projectKey;
+          const showAll = !collapsed && showAllFolderKeys.has(expansionKey);
+          if (input.main.enabled && !collapsed) {
+            return {
+              group: folder.group,
+              collapsed,
+              ...mainFolder(
+                folder.threads,
+                input.main,
+                showAll,
+                (thread) =>
+                  threadShellKey(thread) === routeRowThreadKey ||
+                  resolveThreadRequest(thread) !== null,
+                pinnedThreads,
+              ),
+            };
+          }
           // A closed folder previews nothing; either way the open thread stays listed.
           const previewCount = collapsed ? 0 : PROJECT_FOLDER_PREVIEW_COUNT;
           const tail = folder.threads.slice(previewCount);
@@ -733,7 +756,8 @@ function useSidebarThreads(input: {
     toggleProjectFolderShowAll: (projectKey: string) =>
       setShowAllFolderKeys((current) => {
         const next = new Set(current);
-        if (!next.delete(projectKey)) next.add(projectKey);
+        const key = input.main.enabled ? "main:" + projectKey : projectKey;
+        if (!next.delete(key)) next.add(key);
         return next;
       }),
     renderedSettledThreads,
@@ -1013,6 +1037,21 @@ function readRouteThreadKey(router: AnyRouter): string | null {
 }
 
 export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReveal }) {
+  const main = useMainPreferences();
+  return (
+    <MainContext.Provider value={main}>
+      <SidebarBody main={main} routeReveal={routeReveal} />
+    </MainContext.Provider>
+  );
+}
+
+function SidebarBody({
+  routeReveal,
+  main,
+}: {
+  routeReveal: SidebarRouteReveal;
+  main: MainPreferences;
+}) {
   const gt = useGT();
   const messages = useMessages();
   const excludedIds = useUiStateStore((store) => store.sidebarExcludedEnvironmentIds);
@@ -1102,7 +1141,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       );
     },
   });
-  const boringSidebarEnabled = useClientSettings((settings) => settings.boringSidebarEnabled);
+  const groupedByProject = useClientSettings((settings) => settings.boringSidebarEnabled);
+  const boringSidebarEnabled = groupedByProject || main.enabled;
   const manualProjectOrder = useClientSettings(
     (settings) => settings.sidebarProjectSortOrder === "manual",
   );
@@ -1243,7 +1283,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     isSearchingThreads || !hiddenJobs.size
       ? unfiltered
       : unfiltered.filter(
-          (thread) => thread.environmentId !== primaryEnvironmentId || !hiddenJobs.has(thread.id),
+          (thread) =>
+            thread.environmentId !== primaryEnvironmentId ||
+            !hiddenJobs.has(thread.id) ||
+            isMain(main, thread) ||
+            resolveThreadRequest(thread) !== null,
         );
   const threads =
     excludedEnvironmentIds.size === 0
@@ -1521,6 +1565,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     pinnedKeys,
     activeKeys,
   } = useSidebarThreads({
+    main,
     projectScopeKey,
     scopedProjectKeys,
     serverConfigs,
@@ -3437,56 +3482,72 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         const wasPoppedOut = isThreadPoppedOut(threadRef);
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
-            buildSidebarThreadMenuItems(
-              {
-                canOperate: readEnvironmentScope(
-                  threadRef.environmentId,
-                  AuthOrchestrationOperateScope,
-                ),
-                canTriage: threadTriagePermitted(threadRef.environmentId),
-                ...(readEnvironmentThreadGroupsEnabled(thread.environmentId)
-                  ? { grouped: !!thread.group }
-                  : {}),
-                branch: thread.branch ?? null,
-                isPinned,
-                isSettled,
-                isSnoozed,
-                canSnoozeNow: canSnooze(thread, { now: new Date().toISOString() }),
-                isRegeneratingTitle,
-                isRunning: !threadRuntimeCanArchive(thread.runtime),
-                hasCompletedRun: canMarkLatestRunUnread(thread.latestRun, thread.source),
-                canShareWithGuest: appAtomRegistry.get(
-                  canShareWithGuestAtom(threadRef.environmentId),
-                ),
-                canMoveWorkspace: canMoveThreadWorkspace(thread),
-                canContinueElsewhere:
-                  threadCanStartHandoff(thread.handoff) &&
-                  readCanMoveThreads(threadRef.environmentId),
-                canTurnIntoProject: canTurnThreadIntoProject(threadRef),
-                canRename: !fromSearch,
-                // With Labs off, an open window still offers its way back.
-                canPopout: threadPopoutsSupported && (threadPopoutWindowsEnabled || wasPoppedOut),
-                isPoppedOut: wasPoppedOut,
-                ...(threadKey === routeThreadKey
-                  ? { shortcutLabel: (command) => shortcutLabelForCommand(keybindings, command) }
-                  : {}),
-                supports: {
-                  settlement: configLoaded,
-                  snooze: configLoaded,
-                  pinning: configLoaded,
-                  titleRegeneration: configLoaded,
+            joinMenuGroups<ThreadActionMenuId | "project-main">([
+              isMain(main, thread) || (!isSettled && !isSnoozed && !thread.archivedAt)
+                ? [
+                    {
+                      id: "project-main",
+                      label: isMain(main, thread)
+                        ? gt`Remove as project main`
+                        : gt`Make project main`,
+                    },
+                  ]
+                : [],
+              buildSidebarThreadMenuItems(
+                {
+                  canOperate: readEnvironmentScope(
+                    threadRef.environmentId,
+                    AuthOrchestrationOperateScope,
+                  ),
+                  canTriage: threadTriagePermitted(threadRef.environmentId),
+                  ...(readEnvironmentThreadGroupsEnabled(thread.environmentId)
+                    ? { grouped: !!thread.group }
+                    : {}),
+                  branch: thread.branch ?? null,
+                  isPinned,
+                  isSettled,
+                  isSnoozed,
+                  canSnoozeNow: canSnooze(thread, { now: new Date().toISOString() }),
+                  isRegeneratingTitle,
+                  isRunning: !threadRuntimeCanArchive(thread.runtime),
+                  hasCompletedRun: canMarkLatestRunUnread(thread.latestRun, thread.source),
+                  canShareWithGuest: appAtomRegistry.get(
+                    canShareWithGuestAtom(threadRef.environmentId),
+                  ),
+                  canMoveWorkspace: canMoveThreadWorkspace(thread),
+                  canContinueElsewhere:
+                    threadCanStartHandoff(thread.handoff) &&
+                    readCanMoveThreads(threadRef.environmentId),
+                  canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+                  canRename: !fromSearch,
+                  // With Labs off, an open window still offers its way back.
+                  canPopout: threadPopoutsSupported && (threadPopoutWindowsEnabled || wasPoppedOut),
+                  isPoppedOut: wasPoppedOut,
+                  ...(threadKey === routeThreadKey
+                    ? { shortcutLabel: (command) => shortcutLabelForCommand(keybindings, command) }
+                    : {}),
+                  supports: {
+                    settlement: configLoaded,
+                    snooze: configLoaded,
+                    pinning: configLoaded,
+                    titleRegeneration: configLoaded,
+                  },
+                  snoozePresets,
+                  confirmsDelete: confirmThreadDelete,
                 },
-                snoozePresets,
-                confirmsDelete: confirmThreadDelete,
-              },
-              messages,
-            ),
+                messages,
+              ),
+            ]),
             position,
             source,
             { minWidth: 176 },
           ),
         );
         if (clicked._tag === "Failure" || clicked.value === null) return;
+        if (clicked.value === "project-main") {
+          updateMainPreferences((current) => toggleMain(current, thread));
+          return;
+        }
         if (
           threadActionRequiresOperate(clicked.value) &&
           !checkThreadOperations([thread], isThreadTriageAction(clicked.value), messages)
@@ -3858,6 +3919,36 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               searchHighlight={searchHighlight}
               onClearSearch={clearThreadSearch}
             />
+            {showThreadList && projects.length > 0 && (
+              <div
+                className="mx-2 mt-1 flex gap-1 rounded-lg bg-muted/60 p-0.5"
+                role="group"
+                aria-label={gt`Conversation view`}
+              >
+                {[false, true].map((enabled) => (
+                  <SharedTooltipTrigger
+                    key={String(enabled)}
+                    label={
+                      enabled
+                        ? gt`Right-click a conversation to make it the main one for its project. Projects without a main show their latest active conversation.`
+                        : gt`Restore your usual sidebar`
+                    }
+                    render={
+                      <button
+                        type="button"
+                        aria-pressed={main.enabled === enabled}
+                        onClick={() =>
+                          updateMainPreferences((current) => ({ ...current, enabled }))
+                        }
+                        className="flex-1 rounded-md py-1 text-xs font-medium text-muted-foreground hover:text-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm"
+                      />
+                    }
+                  >
+                    {enabled ? gt`Main` : gt`All`}
+                  </SharedTooltipTrigger>
+                ))}
+              </div>
+            )}
             {scopedProjectGroups.length > 0 && !showEmptyState ? (
               <div className="mt-1 flex px-2">
                 <SharedTooltipTrigger

@@ -16,6 +16,14 @@ On desktop or web, open Settings → Scheduled tasks → Native jobs and hooks. 
 
 The sidebar filter is per environment and only affects the primary sidebar. It leaves search and archives intact. The unattended option keeps Claude runs marked continued. Codex heartbeat targets remain visible because a heartbeat can reuse a real conversation. To restore everything select Show all sessions.
 
+## Main conversations
+
+Select **Main** above the desktop or web sidebar to group active conversations by project. Right-click a conversation and choose **Make project main** to move it to the top of its project and show its Main badge. Choosing another replaces the previous designation. **Remove as project main** clears it. These choices are saved in the current client profile and scoped to the project and environment.
+
+Use **Show more** to see the rest of the folder or **All** to return to the usual sidebar. Search still finds folded conversations. An expanded folder keeps the open conversation and requests for approval or input visible. Pinned conversations remain on the pinned shelf. A folder without an available main previews the latest active conversation without assigning it. Settled, snoozed and archived conversations keep their existing status.
+
+Main is a sidebar preference. It does not merge transcripts, create agent relationships, send prompts or grant the lead access to other conversations.
+
 ## Updating the fork
 
 The Native mirror compatibility workflow tests a temporary rebase on a Windows runner every Monday and on manual dispatch. Enable Actions on the fork to run it. A passing run produces an unsigned Windows artifact. It does not publish releases or rewrite branches. Review the upstream changes and the test result before updating main. For a shared main branch, prefer merging a reviewed upstream revision so existing clones can fast-forward. Keep custom commits separate for possible upstream submission.
