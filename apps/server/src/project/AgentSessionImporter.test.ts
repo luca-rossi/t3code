@@ -404,6 +404,7 @@ const makeImporter = Effect.fn(function* (
     mirror: (outcome: ReturnType<typeof candidate>, archived = false) =>
       importer.importRecentAgentThreads({ projectId }, { outcome, archived }),
     importNativeHistory: importer.importNativeHistory,
+    fileUnderProject: importer.fileUnderProject,
     published,
   };
 });
@@ -412,6 +413,24 @@ const runtimeOf = Effect.fn(function* (threadId: ThreadId) {
   const runtimes = yield* ProviderSessionRuntime.ProviderSessionRuntimeRepository;
   return (yield* runtimes.list()).find((runtime) => runtime.threadId === threadId);
 });
+
+it.effect("files an archived import under another project without counting it as activity", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const importer = yield* makeImporter([]);
+    const run = candidate(CODEX_MODEL_SELECTION, "native-job-run");
+    yield* importer.mirror(run, true);
+    const records = projections.getThreadRecords(importId(run), ["messages"]);
+    const before = yield* records;
+    const other = ProjectId.make("project:other");
+    yield* importer.fileUnderProject(importId(run), projectId, other);
+    const moved = { ...before, thread: { ...before.thread, projectId: other } };
+    expect(yield* records).toEqual(moved);
+    // The thread has left the project this move expects, so the later choice stands.
+    yield* importer.fileUnderProject(importId(run), projectId, ProjectId.make("project:third"));
+    expect(yield* records).toEqual(moved);
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
 
 it.effect("mirrors archive state on creation and refuses to replace divergent history", () =>
   Effect.gen(function* () {

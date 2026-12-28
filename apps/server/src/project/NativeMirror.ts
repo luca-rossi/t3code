@@ -26,7 +26,18 @@ export type NativeRow = {
   model: string | null;
   file: string;
   revision: string;
+  /** The Claude scheduled task that started the session. */
+  task?: string;
+  /** Set for a chat started in the T3 install this home was copied from. */
+  t3?: {
+    thread: string;
+    root: string;
+    worktree: { path: string; branch: string | null } | null;
+  };
 };
+const T3_BUSY = `EXISTS (SELECT 1 FROM orchestration_v2_projection_runs busy
+  WHERE busy.thread_id = ?
+    AND busy.status IN ('queued', 'preparing', 'starting', 'running', 'waiting'))`;
 const string = (x: unknown) => (typeof x === "string" ? x : "");
 const iso = (x: unknown) => {
   // oxlint-disable-next-line effecttsgo/global-date -- Parse provider ISO strings and epoch milliseconds without a runtime dependency.
@@ -92,6 +103,29 @@ export function rootFor<T extends { workspaceRoot: string }>(
   );
 }
 
+/**
+ * The one project whose folder a scheduled task's instructions name. Jobs often run in a shared
+ * folder, so their own folder says nothing. Naming several projects is no answer.
+ */
+export function projectNamedIn<T extends { workspaceRoot: string }>(
+  instructions: string,
+  projects: readonly T[],
+) {
+  const fold = (path: string) => path.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+  let rest = fold(instructions);
+  const named: T[] = [];
+  // Longest first, and each match is consumed, so a nested project does not also name its parent.
+  for (const project of projects.toSorted(
+    (a, b) => b.workspaceRoot.length - a.workspaceRoot.length,
+  )) {
+    const root = fold(project.workspaceRoot).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const next = rest.replace(new RegExp(`(?<![\\w/.-])${root}(?!\\.?[\\w-])`, "g"), "\0");
+    if (next !== rest) named.push(project);
+    rest = next;
+  }
+  return named.length === 1 ? named[0] : undefined;
+}
+
 export function visibleMessages(data: string, provider: NativeRow["provider"], fallback: string) {
   const messages: Text[] = [];
   for (const line of data.split("\n")) {
@@ -126,6 +160,10 @@ export class NativeMirror {
   readonly codex: string;
   readonly desktop: string;
   readonly scratch: string;
+  /** The T3 home this one was copied from, whose own chats are followed too. */
+  private readonly t3: string | undefined;
+  private readonly t3Database: string | undefined;
+  private readonly tasks = new Map<string, string>();
   private readonly cache = new Map<
     string,
     { mtime: number; size: number; row: NativeRow; run?: Entry<"runs"> }
@@ -155,6 +193,12 @@ export class NativeMirror {
         "claude-code-sessions",
       );
     this.scratch = NodePath.join(env.T3CODE_HOME || NodePath.join(home, ".t3"), "scratch");
+    const original = NodePath.join(home, ".t3");
+    this.t3 =
+      env.T3CODE_HOME && NodePath.resolve(env.T3CODE_HOME) !== NodePath.resolve(original)
+        ? original
+        : undefined;
+    this.t3Database = this.t3 && NodePath.join(this.t3, "userdata", "statev2.sqlite");
     if (env.T3CODE_HOME)
       this.cacheFile = NodePath.join(env.T3CODE_HOME, "userdata", "native-history-v1.json");
   }
@@ -175,6 +219,36 @@ export class NativeMirror {
         /* The periodic scan also covers missing folders. */
       }
     }
+  }
+  /** Where a session belongs, or undefined when no registered project fits. */
+  projectFor<T extends { workspaceRoot: string }>(row: NativeRow, projects: readonly T[]) {
+    return (
+      this.taskProject(row, projects) ?? rootFor(row.t3?.root ?? row.cwd, projects, this.scratch)
+    );
+  }
+  /**
+   * The project an imported job run should move to. Only a run its folder placed is moved: any
+   * other project was the user's choice.
+   */
+  refile<T extends { workspaceRoot: string }>(row: NativeRow, current: T, projects: readonly T[]) {
+    const target = this.taskProject(row, projects);
+    const placedByFolder =
+      this.catchesAll(current) || rootFor(row.cwd, projects, this.scratch) === current;
+    return target !== current && placedByFolder ? target : undefined;
+  }
+  private taskProject<T extends { workspaceRoot: string }>(row: NativeRow, projects: readonly T[]) {
+    const instructions = row.task && this.tasks.get(row.task);
+    if (!instructions) return undefined;
+    return projectNamedIn(
+      instructions,
+      projects.filter((project) => !this.catchesAll(project)),
+    );
+  }
+  private catchesAll(project: { workspaceRoot: string }) {
+    const root = NodePath.resolve(project.workspaceRoot);
+    return [this.scratch, this.t3 && NodePath.join(this.t3, "scratch")].some(
+      (path) => path && NodePath.resolve(path) === root,
+    );
   }
   close() {
     for (const w of this.watchers) w.close();
@@ -294,6 +368,7 @@ export class NativeMirror {
             };
             cached = { row, mtime: info.mtimeMs, size: info.size };
             if (string(r.scheduledTaskId)) {
+              row.task = string(r.scheduledTaskId);
               cached.run = {
                 thread: "import:claudeAgent:" + id,
                 job: string(r.scheduledTaskId),
@@ -320,6 +395,15 @@ export class NativeMirror {
       }
     };
     await walk(this.desktop, 0).catch(() => warnings.push("Claude Desktop unavailable"));
+    for (const task of new Set(rows.flatMap((row) => row.task ?? []))) {
+      if (!/^[\w-]+$/.test(task)) continue;
+      const file = NodePath.join(this.claude, "scheduled-tasks", task, "SKILL.md");
+      // A removed task keeps the last instructions read, so its runs stay where they are.
+      await NodeFSP.readFile(file, "utf8").then(
+        (instructions) => this.tasks.set(task, instructions),
+        () => undefined,
+      );
+    }
     try {
       sqlite(NodePath.join(this.codex, "state_5.sqlite"), (db) => {
         for (const r of db
@@ -345,6 +429,20 @@ export class NativeMirror {
       });
     } catch {
       warnings.push("Codex session index unavailable");
+    }
+    if (this.t3Database && NodeFS.existsSync(this.t3Database)) {
+      try {
+        const chats = this.t3Chats();
+        // Codex lists these sessions too, without the folder T3 gave them.
+        const ids = new Set(chats.map(({ row }) => row.provider + row.id));
+        const others = rows.filter((row) => !ids.has(row.provider + row.id));
+        // A chat with a turn in progress waits: its text still changes, and a changed message
+        // would make the imported copy look locally edited.
+        const settled = chats.flatMap(({ row, busy }) => (busy ? [] : row));
+        rows.splice(0, rows.length, ...others, ...settled);
+      } catch {
+        warnings.push("Original T3 chats unavailable");
+      }
     }
     try {
       sqlite(NodePath.join(this.codex, "sqlite", "codex.db"), (db) => {
@@ -420,6 +518,87 @@ export class NativeMirror {
       );
     });
   }
+  private t3Chats(): { row: NativeRow; busy: boolean }[] {
+    return sqlite(this.t3Database ?? "", (db) =>
+      db
+        .prepare(
+          `SELECT t.thread_id, t.title, t.archived_at, t.created_at, t.updated_at, pt.driver,
+             json_extract(pt.payload_json, '$.nativeThreadRef.nativeId') AS native_id,
+             json_extract(t.payload_json, '$.worktreePath') AS worktree,
+             json_extract(t.payload_json, '$.branch') AS branch,
+             json_extract(t.payload_json, '$.modelSelection.model') AS model,
+             p.workspace_root,
+             (SELECT count(*) FROM orchestration_v2_projection_messages m
+               WHERE m.thread_id = t.thread_id) AS messages,
+             ${T3_BUSY.replace("?", "t.thread_id")} AS busy
+           FROM orchestration_v2_projection_threads t
+           JOIN projection_projects p USING (project_id)
+           JOIN orchestration_v2_projection_provider_threads pt
+             ON pt.provider_thread_id = t.active_provider_thread_id
+           WHERE t.deleted_at IS NULL
+             AND t.thread_id NOT LIKE 'import:%'
+             AND json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
+             AND json_extract(t.payload_json, '$.lineage.sideChat') IS NOT 1
+             AND json_extract(t.payload_json, '$.lineage.workflowStep') IS NOT 1
+             AND json_extract(t.payload_json, '$.delegatedFrom') IS NULL
+             AND pt.driver IN ('claudeAgent', 'codex')`,
+        )
+        .all()
+        .flatMap((r) => {
+          const id = string(r.native_id);
+          if (!valid(id)) return [];
+          const worktree = string(r.worktree);
+          const row: NativeRow = {
+            provider: r.driver === "codex" ? "codex" : "claudeAgent",
+            id,
+            cwd: worktree || string(r.workspace_root),
+            title: string(r.title),
+            archived: r.archived_at !== null,
+            createdAt: iso(r.created_at),
+            updatedAt: iso(r.updated_at),
+            model: string(r.model) || null,
+            file: "",
+            revision: [r.updated_at, r.archived_at, r.messages, r.title].join(":"),
+            t3: {
+              thread: string(r.thread_id),
+              root: string(r.workspace_root),
+              worktree: worktree ? { path: worktree, branch: string(r.branch) || null } : null,
+            },
+          };
+          return [{ row, busy: r.busy === 1 }];
+        }),
+    );
+  }
+  private t3Messages(thread: string, fallback: string): Text[] {
+    return sqlite(this.t3Database ?? "", (db) => {
+      db.exec("BEGIN");
+      // A turn can start between the scan and this read. The row is then retried later.
+      if (db.prepare(`SELECT ${T3_BUSY} AS busy`).get(thread)?.busy === 1)
+        throw new Error("Turn in progress");
+      return db
+        .prepare(
+          `SELECT m.role, json_extract(m.payload_json, '$.text') AS text, m.created_at
+           FROM orchestration_v2_projection_messages m
+           LEFT JOIN orchestration_v2_projection_runs r USING (run_id)
+           WHERE m.thread_id = ? AND m.role IN ('user', 'assistant')
+             AND (r.status IS NULL OR r.status NOT IN ('rolled_back', 'queued', 'cancelled'))
+           ORDER BY m.created_at, m.message_id`,
+        )
+        .all(thread)
+        .flatMap((m) => {
+          const body = string(m.text).trim();
+          return body
+            ? [
+                {
+                  role: m.role === "user" ? ("user" as const) : ("assistant" as const),
+                  text: body,
+                  createdAt: iso(m.created_at) || fallback,
+                },
+              ]
+            : [];
+        });
+    });
+  }
   private stamp(row: NativeRow, localRevision: string) {
     return {
       key: NodeCrypto.hash("sha256", row.provider + row.id),
@@ -474,6 +653,7 @@ export class NativeMirror {
     this.overview = { ...this.overview, warnings };
   }
   async history(row: NativeRow, codex = this.codex) {
+    if (row.t3) return this.t3Messages(row.t3.thread, row.createdAt);
     if (row.provider === "codex") {
       try {
         const messages = sqlite(NodePath.join(codex, "thread_history_1.sqlite"), (db) => {

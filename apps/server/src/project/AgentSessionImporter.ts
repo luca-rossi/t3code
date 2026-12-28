@@ -15,7 +15,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import * as Config from "effect/Config";
 import * as SecureRandom from "effect/crypto/SecureRandom";
-import { NativeMirror, rootFor } from "./NativeMirror.ts";
+import { NativeMirror } from "./NativeMirror.ts";
 import { DEFAULT_MODEL, DEFAULT_MODEL_BY_PROVIDER } from "@t3tools/contracts/model";
 import type {
   OrchestrationV2AppThread,
@@ -686,6 +686,35 @@ const make = Effect.gen(function* () {
     return yield* commit(messages);
   });
 
+  // A workspace move refuses archived threads and counts as activity, which would lift hundreds of
+  // old job runs to the top of the sidebar.
+  const fileUnderProject = Effect.fn("fileImportedThreadUnderProject")(function* (
+    threadId: ThreadId,
+    from: ProjectId,
+    to: ProjectId,
+  ) {
+    yield* threadCommands.withLock(
+      threadId,
+      Effect.gen(function* () {
+        const { thread, runs } = yield* orchestrator.getThreadRecords(threadId, ["runs"]);
+        if (thread.deletedAt !== null || runs.length > 0 || thread.projectId !== from) return;
+        yield* eventSink.write({
+          events: [
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "thread.metadata-updated",
+              threadId,
+              providerInstanceId: thread.providerInstanceId,
+              // The projection takes this as the thread's last activity.
+              occurredAt: thread.updatedAt,
+              payload: { ...thread, projectId: to },
+            },
+          ],
+        });
+      }),
+    );
+  });
+
   const enabled = yield* Config.String("T3_NATIVE_SYNC").pipe(
     Config.withDefault("0"),
     Effect.orDie,
@@ -719,9 +748,7 @@ const make = Effect.gen(function* () {
             mirror.accept(row);
             return;
           }
-          const project = prior
-            ? byId.get(prior.thread.projectId)
-            : rootFor(row.cwd, roots, mirror.scratch);
+          let project = prior ? byId.get(prior.thread.projectId) : mirror.projectFor(row, roots);
           if (!project || project.archivedAt) return;
           if (
             prior &&
@@ -733,6 +760,11 @@ const make = Effect.gen(function* () {
             )
           )
             return;
+          const target = prior?.runs.length === 0 && mirror.refile(row, project, roots);
+          if (target && !target.archivedAt) {
+            yield* fileUnderProject(threadId, project.id, target.id);
+            project = target;
+          }
           const title = row.title.trim().slice(0, 500);
           if (prior && title && prior.thread.title !== title && !prior.thread.titleRenamed) {
             yield* orchestrator.dispatch({
@@ -769,7 +801,7 @@ const make = Effect.gen(function* () {
               },
               outcome: {
                 _tag: "Importable",
-                worktree: null,
+                worktree: row.t3?.worktree ?? null,
                 thread: {
                   source: row.provider,
                   providerInstanceId,
@@ -817,7 +849,12 @@ const make = Effect.gen(function* () {
       Effect.forkScoped,
     );
   }
-  return { importRecentAgentThreads, importNativeHistory, nativeOverview: () => mirror?.overview };
+  return {
+    importRecentAgentThreads,
+    importNativeHistory,
+    fileUnderProject,
+    nativeOverview: () => mirror?.overview,
+  };
 });
 
 type AgentSessionImporterShape = Effect.Success<typeof make>;

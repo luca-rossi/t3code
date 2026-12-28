@@ -2,13 +2,21 @@
 
 This fork can follow local Claude Desktop Code and Codex sessions. It is off by default. Start the server with `T3_NATIVE_SYNC=1` in its process environment. Set `T3_CLAUDE_SESSIONS` to the folder containing the desktop account directories if the Windows Store layout differs. The server honors `CLAUDE_CONFIG_DIR` and `CODEX_HOME`.
 
-Use a separate T3 home for the fork. Register the project folders you want before starting sync. The longest matching root wins. Unmatched sessions use the registered T3 scratch project when available. Run this only on a trusted personal server. Anyone with access to the imported threads can see their text.
+Use a separate T3 home for the fork. Register the project folders you want before starting sync. The longest matching root wins. Unmatched sessions use the registered T3 scratch project when available. A scheduled Claude run goes to the project its task file names instead, because many jobs run in a shared folder. If the task names no registered project or several, its folder decides. A run you move to an unrelated project stays there. Run this only on a trusted personal server. Anyone with access to the imported threads can see their text.
 
 ## What changes
 
 The server scans on startup, checks file notifications every five seconds and reconciles periodically. A scan runs to completion before another starts. Timing depends on history size. The native apps own schedules, hook commands and session metadata. The mirror imports visible messages, titles and archive state through T3 services. It never writes to provider databases. Close the server and unset the switch to stop watching. Existing imports remain in T3.
 
 A deleted T3 thread stays deleted. A locally changed conversation with a different message prefix or local runs keeps its own history. Automatic changes never dispatch prompts. Tool outputs, attachments, checkpoints, and a live streaming cursor are outside this mirror. Keep a backup before enabling it. Archive changes in a native app can move an imported thread in T3.
+
+## Chats started in T3 Code
+
+When the fork has its own T3 home, it also follows Claude and Codex chats you started in the original T3 Code app. It reads them without changing them. A chat appears within about a minute of its turn ending, with its messages and working folder. Side chats and subagents are left out, and a forked chat shows only what came after the fork.
+
+Continue a chat in one app at a time. A copy stops following the original once you send a message from the fork, or if you rewind the original. Switching provider in the original brings the chat in again as a new conversation.
+
+If you copied the original T3 home when setting up the fork, the copied chats remain as they were. One that still uses the same Claude or Codex session is not followed. One that has since moved to a new session appears a second time, and you can archive the older copy.
 
 ## Jobs
 
