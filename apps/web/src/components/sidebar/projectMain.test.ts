@@ -9,6 +9,16 @@ const prefs = toggleMain(initialMainPreferences, lead);
 const rows = [recent, other, lead];
 const none = () => false;
 
+it("recognizes native Main names while honoring explicit choices and removal", () => {
+  const named = { ...recent, id: "import:claudeAgent:one", title: "Project · Main" };
+  expect(isMain(initialMainPreferences, named)).toBe(true);
+  expect(isMain(initialMainPreferences, { ...named, id: "import:codex:two" })).toBe(true);
+  expect(isMain(initialMainPreferences, { ...named, id: "local" })).toBe(false);
+  expect(isMain(initialMainPreferences, { ...named, title: "Project · Main notes" })).toBe(false);
+  expect(isMain(prefs, named)).toBe(false);
+  expect(isMain(toggleMain(initialMainPreferences, named), named)).toBe(false);
+});
+
 it("replaces a main only in its project and environment and can clear it", () => {
   const second = { ...lead, projectId: "another" };
   const updated = toggleMain(toggleMain(toggleMain(prefs, remote), second), other);

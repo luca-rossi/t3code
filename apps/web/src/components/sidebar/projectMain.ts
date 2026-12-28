@@ -2,6 +2,7 @@ export type ProjectThread = {
   readonly environmentId: string;
   readonly projectId: string;
   readonly id: string;
+  readonly title?: string;
 };
 export type MainPreferences = {
   readonly enabled: boolean;
@@ -13,12 +14,15 @@ function projectKey(thread: ProjectThread) {
   return JSON.stringify([thread.environmentId, thread.projectId]);
 }
 export function isMain(prefs: MainPreferences, thread: ProjectThread) {
-  return prefs.leads[projectKey(thread)] === thread.id;
+  const explicit = prefs.leads[projectKey(thread)];
+  if (explicit !== undefined) return explicit === thread.id;
+  return /^import:(claudeAgent|codex):/.test(thread.id) && /^.+ · Main$/.test(thread.title ?? "");
 }
 export function toggleMain(prefs: MainPreferences, thread: ProjectThread): MainPreferences {
   const leads = { ...prefs.leads };
   const removing = isMain(prefs, thread);
-  if (removing) delete leads[projectKey(thread)];
+  // An empty override also suppresses a title-derived lead after an explicit removal.
+  if (removing) leads[projectKey(thread)] = "";
   else leads[projectKey(thread)] = thread.id;
   return { enabled: prefs.enabled || !removing, leads };
 }

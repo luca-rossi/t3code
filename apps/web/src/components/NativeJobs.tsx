@@ -1,10 +1,18 @@
 import { T, useGT } from "gt-react";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { useEnvironmentQuery } from "../state/query";
 import { useEnvironment } from "../state/environments";
 import { agentSessionScan } from "../state/agentSessions";
 import { useOpenInPreferredEditor } from "../editorPreferences";
+import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 
 function subscribe(refresh: () => void) {
   window.addEventListener("storage", refresh);
@@ -43,11 +51,45 @@ function useOverview(id: EnvironmentId | null) {
   }, [id, refresh, data?.native]);
   return { native: data?.native, error, refresh };
 }
+export const NativeContext = createContext<{
+  id: EnvironmentId | null;
+  origins: ReadonlyMap<string, { title: string; detached: boolean }>;
+  jobs: readonly { thread: string; continued: boolean }[];
+}>({ id: null, origins: new Map(), jobs: [] });
+
+export function NativeSidebar({ id, children }: { id: EnvironmentId | null; children: ReactNode }) {
+  const { native } = useOverview(id);
+  const origins = new Map(native?.origins?.map((row) => [row.thread, row] as const));
+  return (
+    <NativeContext.Provider value={{ id, origins, jobs: native?.runs ?? [] }}>
+      {children}
+    </NativeContext.Provider>
+  );
+}
+
+export function NativeOrigin({ thread }: { thread: { environmentId: string; id: string } }) {
+  const { id, origins } = useContext(NativeContext);
+  const gt = useGT();
+  const origin = id === thread.environmentId && origins.get(thread.id);
+  if (!origin) return null;
+  const title = origin.title;
+  const label = gt`Started by ${{ title }}`;
+  return (
+    <SharedTooltipTrigger
+      render={<span className="me-1 text-3xs text-muted-foreground" />}
+      label={label}
+    >
+      {origin.detached ? "↛ " : "← "}
+      <span className="sr-only">{label}</span>
+    </SharedTooltipTrigger>
+  );
+}
+
 export function useHiddenJobs(id: EnvironmentId | null) {
   const { mode } = useFilter(id);
-  const { native } = useOverview(mode === "all" ? null : id);
+  const { jobs, id: source } = useContext(NativeContext);
   return new Set<string>(
-    native?.runs
+    (mode === "all" || id !== source ? [] : jobs)
       .filter(
         (r) => r.thread.startsWith("import:claudeAgent:") && (mode === "jobs" || !r.continued),
       )

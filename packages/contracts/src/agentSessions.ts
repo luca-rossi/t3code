@@ -45,6 +45,15 @@ export type AgentSessionProjectCandidate = typeof AgentSessionProjectCandidate.T
 
 export const NativeOverview = Schema.Struct({
   updated: Schema.String,
+  origins: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        thread: Schema.String,
+        title: Schema.String,
+        detached: Schema.Boolean,
+      }),
+    ),
+  ),
   warnings: Schema.Array(Schema.String),
   jobs: Schema.Array(
     Schema.Struct({

@@ -1,5 +1,6 @@
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { MainBadge } from "./ProjectMainView";
+import { NativeOrigin } from "../NativeJobs";
 import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { asLaunchingThread } from "@t3tools/client-runtime/state/thread-inbox";
@@ -1435,6 +1436,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       dir={textDirection(thread.title)}
     >
       <MainBadge thread={thread} />
+      <NativeOrigin thread={thread} />
       {thread.title}
       {isRegeneratingTitle ? (
         <ActivityShimmerOverlay className="truncate">{thread.title}</ActivityShimmerOverlay>
@@ -2578,6 +2580,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
               dir={textDirection(thread.title)}
             >
               <MainBadge thread={thread} />
+              <NativeOrigin thread={thread} />
               {thread.title}
               {isRegeneratingTitle ? (
                 <ActivityShimmerOverlay className="truncate">{thread.title}</ActivityShimmerOverlay>

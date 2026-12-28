@@ -2,7 +2,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { type M, msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { useSearchQueryHistoryStore } from "../searchQueryHistoryStore";
 import { attachSidebarTree } from "../lib/sidebarTree";
-import { useHiddenJobs } from "./NativeJobs";
+import { NativeSidebar, useHiddenJobs } from "./NativeJobs";
 import { resolveThreadRequest } from "@t3tools/client-runtime/state/thread-status";
 import { MainContext, useMainPreferences, updateMainPreferences } from "./sidebar/ProjectMainView";
 import { ProjectActivityMenu } from "./sidebar/ProjectActivityMenu";
@@ -1051,10 +1051,13 @@ function readRouteThreadKey(router: AnyRouter): string | null {
 
 export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReveal }) {
   const main = useMainPreferences();
+  const environmentId = usePrimaryEnvironmentId();
   const routeTarget = useShownThreadRouteTarget().shownTarget;
   return (
     <MainContext.Provider value={main}>
-      <SidebarBody main={main} routeReveal={routeReveal} routeTarget={routeTarget} />
+      <NativeSidebar id={environmentId}>
+        <SidebarBody main={main} routeReveal={routeReveal} routeTarget={routeTarget} />
+      </NativeSidebar>
     </MainContext.Provider>
   );
 }

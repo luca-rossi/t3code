@@ -26,6 +26,9 @@ export type NativeRow = {
   model: string | null;
   file: string;
   revision: string;
+  desktopId?: string;
+  startedBy?: string;
+  detached?: boolean;
   /** The Claude scheduled task that started the session. */
   task?: string;
   /** Set for a chat started in the T3 install this home was copied from. */
@@ -156,6 +159,20 @@ export function visibleMessages(data: string, provider: NativeRow["provider"], f
 }
 
 export class NativeMirror {
+  // Windows can relaunch the desktop without the shortcut's environment. Remember
+  // explicit opt-in only for the dedicated fork home, never for a regular T3 server.
+  static async enabled(setting: string, home = NodeOS.homedir(), base = process.env.T3CODE_HOME) {
+    if (!base || NodePath.resolve(base) !== NodePath.resolve(home, ".t3-native"))
+      return setting === "1";
+    const marker = NodePath.join(base, "userdata", "native-sync.enabled");
+    if (setting === "auto") return (await NodeFSP.readFile(marker, "utf8").catch(() => "")) === "1";
+    if (setting === "1") {
+      await NodeFSP.writeFile(marker, "1", { flag: "wx", mode: 0o600 }).catch(() => undefined);
+      return true;
+    }
+    if (setting === "0") await NodeFSP.unlink(marker).catch(() => undefined);
+    return false;
+  }
   readonly claude: string;
   readonly codex: string;
   readonly desktop: string;
@@ -356,6 +373,9 @@ export class NativeMirror {
             const createdAt = iso(r.createdAt);
             const row: NativeRow = {
               provider: "claudeAgent",
+              desktopId: string(r.sessionId),
+              startedBy: string(object(r.spawnedFrom).sessionId),
+              detached: r.lineageDetached === true,
               id,
               cwd: string(r.originCwd) || string(r.cwd),
               title: string(r.title),
@@ -415,6 +435,7 @@ export class NativeMirror {
           if (!valid(id)) continue;
           rows.push({
             provider: "codex",
+            startedBy: string(r.attached_thread_parent_id),
             id,
             cwd: string(r.cwd).replace(/^\\\\\?\\/, ""),
             title: string(r.name) || string(r.title),
@@ -501,8 +522,27 @@ export class NativeMirror {
         warnings.push(provider + " hooks unavailable");
       }
     }
+    // Resolve desktop ids after scanning so a parent can appear after its children.
+    // Keep provenance separate from T3 delegation and its permissions.
+    const parents = new Map<string, NativeRow>();
+    for (const row of rows) {
+      const key = row.provider === "codex" ? row.id : row.desktopId;
+      if (key) parents.set(row.provider + key, row);
+    }
+    const origins = rows.flatMap((row) => {
+      const parent = row.startedBy && parents.get(row.provider + row.startedBy);
+      if (!parent || parent.id === row.id || !parent.title.trim()) return [];
+      return [
+        {
+          thread: `import:${row.provider}:${row.id}`,
+          title: parent.title.trim().slice(0, 500),
+          detached: row.detached === true,
+        },
+      ];
+    });
     this.overview = {
       updated: iso(now),
+      origins,
       jobs,
       runs: runs.sort((a, b) => b.at.localeCompare(a.at)),
       hooks,

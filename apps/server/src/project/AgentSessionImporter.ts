@@ -716,10 +716,12 @@ const make = Effect.gen(function* () {
   });
 
   const enabled = yield* Config.String("T3_NATIVE_SYNC").pipe(
-    Config.withDefault("0"),
+    Config.withDefault("auto"),
     Effect.orDie,
   );
-  const mirror = enabled === "1" ? new NativeMirror() : undefined;
+  const mirror = (yield* Effect.promise(() => NativeMirror.enabled(enabled)))
+    ? new NativeMirror()
+    : undefined;
   if (mirror) {
     yield* Effect.acquireRelease(
       Effect.sync(() => mirror.start()),
@@ -767,12 +769,28 @@ const make = Effect.gen(function* () {
           }
           const title = row.title.trim().slice(0, 500);
           if (prior && title && prior.thread.title !== title && !prior.thread.titleRenamed) {
-            yield* orchestrator.dispatch({
-              type: "thread.metadata.update",
+            // The interactive rename command marks the title as a permanent user override.
+            // Recheck under the lock in case the user renamed it during this scan.
+            yield* threadCommands.withLock(
               threadId,
-              title,
-              commandId: CommandId.make(yield* random.uuidV4()),
-            });
+              Effect.gen(function* () {
+                const { thread } = yield* orchestrator.getThreadRecords(threadId, []);
+                if (thread.deletedAt !== null || thread.titleRenamed || thread.title === title)
+                  return;
+                yield* eventSink.write({
+                  events: [
+                    {
+                      id: yield* idAllocator.allocate.event({ threadId }),
+                      type: "thread.metadata-updated",
+                      threadId,
+                      providerInstanceId: thread.providerInstanceId,
+                      occurredAt: thread.updatedAt,
+                      payload: { ...thread, title },
+                    },
+                  ],
+                });
+              }),
+            );
           }
           if (prior && Boolean(prior.thread.archivedAt) !== row.archived) {
             const commandId = CommandId.make(yield* random.uuidV4());
